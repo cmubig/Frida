@@ -46,8 +46,8 @@ Ours, `src/inbetween/` (see its README.md; run commands from `src/`):
   a written note (`readNote`, a word list a language model can replace) -> proposed items, each
   approved or rejected; approval writes a motion path (with optional `spin`, whole turns about
   the group centre, applied in `motion_path.spin_group`) and the span's spacing chart.
-  Both the word list and `notation.py` (`/api/interpret`, a vision-language model, needs
-  OPENAI_API_KEY) produce motion units in Notational Animating's Source/Path/Target format;
+  Both the word list and `notation.py` (`/api/interpret`, a vision-language model: Claude with
+  ANTHROPIC_API_KEY, else OpenAI with OPENAI_API_KEY) produce motion units in Notational Animating's Source/Path/Target format;
   `unitsToPlan` turns either into the approve list.
 - `carry.py` / `carry_experiment.py`: EXPERIMENT, carry a painted layer's strokes through
   generated in-betweens (layer registration + refinement) vs per-frame repainting; synthetic shot.

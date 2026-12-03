@@ -64,8 +64,9 @@ shortcuts (press `?` in the editor for the full list).
   grid box, a summary, a confidence and what was unclear. The editor reads marks by
   shape and the notes by a word list; **Ask a language model** (Properties) sends the frame (marks
   numbered M1, M2, ..., grid drawn on) and the note to a vision-language model
-  (`notation.py`, OpenAI chat completions; needs `OPENAI_API_KEY` on the machine running
-  the editor, model `NOTATION_MODEL`, default `o3`). Its units name the marks; motion it
+  (`notation.py`): Claude if `ANTHROPIC_API_KEY` is set on the machine running the
+  editor (default model `claude-sonnet-5-5`), else OpenAI with `OPENAI_API_KEY` (default
+  `o3`, as in the paper); `NOTATION_MODEL` overrides the model. Its units name the marks; motion it
   can't express with travel / spin / timing is reported, not forced.
 - **Spacing chart**, as animators draw beside a drawing: Properties shows the
   span from one key to the next as a vertical bar with a tick per in-between.

@@ -14,7 +14,7 @@ purpose:
 
 The editor builds the same units itself from the marks and a word list (no model needed);
 `interpret()` asks a vision-language model instead, when the machine running the editor
-has OPENAI_API_KEY set. The request is the frame with the marks numbered and a 30x30 grid
+has ANTHROPIC_API_KEY (Claude) or OPENAI_API_KEY set. The request is the frame with the marks numbered and a 30x30 grid
 drawn on it, plus the written note, as in the paper.
 """
 
@@ -91,29 +91,65 @@ def validate_units(units) -> List[dict]:
     return out
 
 
-def interpret(image_data_url: str, note: str, model: str = None, api_key: str = None,
-              timeout: float = 120.0) -> dict:
-    """Ask a vision-language model (OpenAI chat completions) for motion units."""
-    api_key = api_key or os.environ.get("OPENAI_API_KEY")
-    if not api_key:
-        raise RuntimeError("No language model available: set OPENAI_API_KEY on the machine running "
-                           "the editor (python -m inbetween.app). The word-list reading still works.")
-    model = model or os.environ.get("NOTATION_MODEL", "o3")
-    body = {
-        "model": model,
-        "response_format": {"type": "json_object"},
-        "messages": [{"role": "user", "content": [
-            {"type": "text", "text": PROMPT + f"\nAnimator's note: {note!r}"},
-            {"type": "image_url", "image_url": {"url": image_data_url}},
-        ]}],
-    }
-    req = urllib.request.Request("https://api.openai.com/v1/chat/completions", data=json.dumps(body).encode(),
-                                 headers={"Content-Type": "application/json",
-                                          "Authorization": f"Bearer {api_key}"})
+def _parse_json(text: str) -> dict:
+    """The model's JSON answer, tolerating code fences or a sentence around it."""
+    i, j = text.find("{"), text.rfind("}")
+    if i < 0 or j < i:
+        raise RuntimeError("The language model did not answer with JSON.")
+    return json.loads(text[i:j + 1])
+
+
+def _ask_claude(image_data_url: str, prompt: str, model: str, api_key: str, timeout: float) -> str:
+    media, data = image_data_url.split(",", 1)
+    media_type = media.split(":", 1)[1].split(";", 1)[0] if ":" in media else "image/png"
+    body = {"model": model, "max_tokens": 4000, "messages": [{"role": "user", "content": [
+        {"type": "image", "source": {"type": "base64", "media_type": media_type, "data": data}},
+        {"type": "text", "text": prompt},
+    ]}]}
+    req = urllib.request.Request("https://api.anthropic.com/v1/messages", data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json", "x-api-key": api_key,
+                                          "anthropic-version": "2023-06-01"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         resp = json.load(r)
-    text = resp["choices"][0]["message"]["content"]
-    units = validate_units(json.loads(text))
+    return "".join(b.get("text", "") for b in resp.get("content", []) if b.get("type") == "text")
+
+
+def _ask_openai(image_data_url: str, prompt: str, model: str, api_key: str, timeout: float) -> str:
+    body = {"model": model, "response_format": {"type": "json_object"}, "messages": [{"role": "user", "content": [
+        {"type": "text", "text": prompt},
+        {"type": "image_url", "image_url": {"url": image_data_url}},
+    ]}]}
+    req = urllib.request.Request("https://api.openai.com/v1/chat/completions", data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        resp = json.load(r)
+    return resp["choices"][0]["message"]["content"]
+
+
+def interpret(image_data_url: str, note: str, model: str = None, api_key: str = None,
+              timeout: float = 120.0, provider: str = None) -> dict:
+    """Ask a vision-language model for motion units: Claude if ANTHROPIC_API_KEY is set
+    (model NOTATION_MODEL, default claude-sonnet-5-5), else OpenAI if OPENAI_API_KEY is set
+    (default o3, as in Notational Animating)."""
+    if provider is None:
+        provider = "claude" if (os.environ.get("ANTHROPIC_API_KEY") or (api_key and not os.environ.get("OPENAI_API_KEY"))) \
+            else "openai" if os.environ.get("OPENAI_API_KEY") else None
+    if provider == "claude":
+        api_key = api_key or os.environ.get("ANTHROPIC_API_KEY")
+        model = model or os.environ.get("NOTATION_MODEL", "claude-sonnet-5-5")
+        ask = _ask_claude
+    elif provider == "openai":
+        api_key = api_key or os.environ.get("OPENAI_API_KEY")
+        model = model or os.environ.get("NOTATION_MODEL", "o3")
+        ask = _ask_openai
+    else:
+        api_key = None
+    if not api_key:
+        raise RuntimeError("No language model available: set ANTHROPIC_API_KEY (Claude) or OPENAI_API_KEY "
+                           "on the machine running the editor (python -m inbetween.app). The word-list "
+                           "reading still works.")
+    text = ask(image_data_url, PROMPT + f"\nAnimator's note: {note!r}", model, api_key, timeout)
+    units = validate_units(_parse_json(text))
     if not units:
         raise RuntimeError("The language model's answer had no usable motion units.")
     return {"units": units, "model": model}
