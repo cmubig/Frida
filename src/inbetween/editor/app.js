@@ -430,7 +430,42 @@ const MP_MIN_CHORD = 0.01, MP_SCALE_LIMIT = 4;
 const EASE_FN = { linear: (t) => t, ease_in: (t) => t * t, ease_out: (t) => 1 - (1 - t) * (1 - t),
                   ease_in_out: (t) => 3 * t * t - 2 * t * t * t };
 const spanOf = (p) => p.span.split("-").map(Number);
-const easedT = (a, b, f) => (EASE_FN[S.doc.timing[`${a}-${b}`]] || EASE_FN.linear)((f - a) / (b - a));
+// A span's timing is a named ease or a spacing chart: a list with, for each in-between, how
+// far along (0 = earlier key, 1 = later key) it sits, as on an animator's timing chart. The
+// chart is the ease through those points (linear between them), so it survives F5 / Shift+F5.
+// Mirrors inbetween/interpolate.py spacing_ease / ease_fn.
+function spacingEase(us) {
+  const ys = [0, ...us, 1], n = ys.length - 1;
+  return (t) => { const x = clamp(t, 0, 1) * n, i = Math.min(Math.floor(x), n - 1); return ys[i] + (ys[i + 1] - ys[i]) * (x - i); };
+}
+const easeFn = (v) => (Array.isArray(v) ? spacingEase(v) : EASE_FN[v] || EASE_FN.linear);
+const easedT = (a, b, f) => easeFn(S.doc.timing[`${a}-${b}`])((f - a) / (b - a));
+// The span's spacing as a chart: one fraction per in-between frame.
+function spacingOf(a, b) { const out = []; for (let g = a + 1; g < b; g++) out.push(easedT(a, b, g)); return out; }
+// Resample a timing value for a span that now has n frames (a chart keeps its curve).
+function resampleTiming(v, n) {
+  if (!Array.isArray(v)) return v;
+  const e = spacingEase(v), out = []; for (let i = 1; i < n; i++) out.push(+e(i / n).toFixed(4));
+  return out;
+}
+// Snapping while a spacing tick or path dot is dragged: halfway or a third of the way between
+// its neighbors (how animators chart "halves" and "thirds"), or where even spacing puts it.
+function snapSpacing(us, i, u, tol) {
+  const lo = i ? us[i - 1] : 0, hi = i < us.length - 1 ? us[i + 1] : 1, n = us.length + 1;
+  u = clamp(u, lo, hi); // ticks stay in order
+  const cands = [[(lo + hi) / 2, "½"], [lo + (hi - lo) / 3, "⅓"], [lo + (2 * (hi - lo)) / 3, "⅔"], [(i + 1) / n, "even"]];
+  let best = null;
+  for (const [v, label] of cands) if (Math.abs(v - u) <= tol && (!best || Math.abs(v - u) < Math.abs(best[0] - u))) best = [v, label];
+  return best ? { u: best[0], label: best[1] } : { u, label: "" };
+}
+function setSpacing(a, b, us) { S.doc.timing[`${a}-${b}`] = us.map((u) => +u.toFixed(4)); }
+// Chart presets, named as animators chart them.
+const SPACING_PRESETS = [
+  ["even", "Even", (n, i) => i / n],
+  ["halves_b", "Halves into the later key", (n, i) => 1 - Math.pow(0.5, i)],
+  ["halves_a", "Halves out of the earlier key", (n, i) => Math.pow(0.5, n - i)],
+  ["halves_ab", "Halves at both keys", (n, i) => { const h = n / 2; return i < h ? Math.pow(0.5, h - i + 1) : i > h ? 1 - Math.pow(0.5, i - h + 1) : 0.5; }],
+];
 function groupAnchor(strokes) {
   const cs = strokes.map(center);
   return [cs.reduce((t, c) => t + c[0], 0) / cs.length, cs.reduce((t, c) => t + c[1], 0) / cs.length];
@@ -540,6 +575,13 @@ function splitSpanAt(f) {
   const old = `${p.frame}-${n.frame}`, ease = S.doc.timing[old];
   if (ease === undefined) return;
   delete S.doc.timing[old];
+  if (Array.isArray(ease)) { // cut the chart's curve at the new key, so no frame moves
+    const e = spacingEase(ease), a = p.frame, b = n.frame, uf = e((f - a) / (b - a)), part = [], rest = [];
+    if (uf <= 0 || uf >= 1) return; // the new key sits on an end of the chart: both halves even
+    for (let g = a + 1; g < f; g++) part.push(e((g - a) / (b - a)) / uf);
+    for (let g = f + 1; g < b; g++) rest.push((e((g - a) / (b - a)) - uf) / (1 - uf));
+    setSpacing(a, f, part); setSpacing(f, b, rest); return;
+  }
   S.doc.timing[`${p.frame}-${f}`] = ease; S.doc.timing[`${f}-${n.frame}`] = ease;
 }
 function dropPathsAt(f) { // a keyframe at either end was cleared (trims there go too)
@@ -590,13 +632,108 @@ function drawMotionPaths(f) {
     ctx.save(); ctx.strokeStyle = on ? "rgba(196,64,214,.95)" : "rgba(196,64,214,.45)"; ctx.lineWidth = 1.3; ctx.setLineDash([5, 4]);
     ctx.beginPath(); q.forEach((pt, i) => { const [x, y] = toScreen(pt); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); ctx.stroke();
     ctx.setLineDash([]); ctx.strokeStyle = "#c440d6";
-    for (let g = a; g <= b; g++) { // one dot per frame, as in After Effects: spacing shows the ease
-      const [x, y] = toScreen(pointAt(q, easedT(a, b, g)));
-      ctx.fillStyle = g === f ? "#c440d6" : "#fff";
-      ctx.beginPath(); ctx.arc(x, y, g === f ? 3.6 : (g === a || g === b ? 3 : 2.2), 0, 7); ctx.fill(); ctx.stroke();
+    // One dot per frame, as in After Effects and on a drawn spacing chart: the spacing shows
+    // the ease. On a highlighted path the in-between dots can be dragged along it.
+    const dragging = drag && drag.kind === "spacing" && drag.path === p;
+    for (let g = a; g <= b; g++) {
+      const [x, y] = toScreen(pointAt(q, easedT(a, b, g))), key = g === a || g === b;
+      ctx.fillStyle = g === f || (dragging && drag.g === g) ? "#c440d6" : "#fff";
+      ctx.beginPath(); ctx.arc(x, y, g === f ? 3.6 : key ? 3 : on ? 3 : 2.2, 0, 7); ctx.fill(); ctx.stroke();
+      if (on) { ctx.fillStyle = "rgba(196,64,214,.9)"; ctx.font = "10px system-ui, sans-serif"; ctx.fillText(String(g + 1), x + 6, y - 5); }
+    }
+    if (dragging && drag.label) {
+      const [x, y] = toScreen(pointAt(q, easedT(a, b, drag.g)));
+      ctx.font = "bold 12px system-ui, sans-serif"; ctx.fillStyle = "#c440d6"; ctx.fillText(drag.label, x + 8, y + 14);
     }
     ctx.restore();
   }
+}
+// The in-between dot of a highlighted motion path under (x, y), if any.
+function pathDotAt(x, y) {
+  for (const p of pathsAt(S.ui.frame)) {
+    if (!(p.ids.some((id) => S.ui.sel.has(id)) || S.ui.tool === "motion")) continue;
+    const q = fittedPath(p); if (!q) continue;
+    const [a, b] = spanOf(p);
+    for (let g = a + 1; g < b; g++) {
+      const [sx, sy] = toScreen(pointAt(q, easedT(a, b, g)));
+      if (Math.hypot(sx - x, sy - y) < 6) return { path: p, g, q };
+    }
+  }
+  return null;
+}
+// Fraction of the path's length at the point nearest (x, y) on screen, and the length in px.
+function projectOnPath(q, x, y) {
+  const P = q.map(toScreen), L = cumLen(P);
+  let best = [Infinity, 0];
+  for (let i = 1; i < P.length; i++) {
+    const [x0, y0] = P[i - 1], dx = P[i][0] - x0, dy = P[i][1] - y0, l2 = dx * dx + dy * dy;
+    const w = l2 ? clamp(((x - x0) * dx + (y - y0) * dy) / l2, 0, 1) : 0, d = Math.hypot(x0 + dx * w - x, y0 + dy * w - y);
+    if (d < best[0]) best = [d, L[i - 1] + (L[i] - L[i - 1]) * w];
+  }
+  const tot = L[L.length - 1] || 1;
+  return [best[1] / tot, tot];
+}
+function dragSpacing(x, y) {
+  const [a, b] = spanOf(drag.path), us = spacingOf(a, b), i = drag.g - a - 1;
+  const [u, len] = projectOnPath(drag.q, x, y);
+  const r = snapSpacing(us, i, u, 8 / len);
+  if (!drag.moved) { if (Math.abs(r.u - us[i]) < 1e-4) return; pushUndo(); drag.moved = true; }
+  us[i] = r.u; drag.label = r.label; setSpacing(a, b, us); markStale(); render();
+}
+// ------------------------------------------------------ spacing chart ---
+// A vertical timing chart in Properties, as animators draw beside a drawing: the earlier key
+// at the bottom, the later key at the top, a tick per in-between that can be dragged.
+const CH = { w: 220, h: 200, x: 70, top: 16, bot: 184 };
+function spacingSvg(a, b, label) {
+  const us = spacingOf(a, b), Y = (u) => CH.bot - u * (CH.bot - CH.top), f = S.ui.frame;
+  let h = `<svg class="chart" width="${CH.w}" height="${CH.h}" data-span="${a}-${b}">
+    <line x1="${CH.x}" y1="${CH.top}" x2="${CH.x}" y2="${CH.bot}" class="bar"/>`;
+  for (const [u, g] of [[0, a], [1, b]]) h += `<line x1="${CH.x - 16}" y1="${Y(u)}" x2="${CH.x + 16}" y2="${Y(u)}" class="key"/>
+    <text x="${CH.x + 22}" y="${Y(u) + 4}" class="klab">key ${g + 1}</text>`;
+  us.forEach((u, i) => {
+    const g = a + 1 + i, cur = g === f, act = label && label.i === i;
+    h += `<line x1="${CH.x - 9}" y1="${Y(u)}" x2="${CH.x + 9}" y2="${Y(u)}" class="tick${cur ? " cur" : ""}"/>
+      <rect x="${CH.x - 14}" y="${Y(u) - 5}" width="28" height="10" class="grab" data-i="${i}"/>
+      <text x="${CH.x - 16}" y="${Y(u) + 4}" class="tlab${cur ? " cur" : ""}" text-anchor="end">${g + 1}</text>` +
+      (act && label.text ? `<text x="${CH.x + 14}" y="${Y(u) + 4}" class="snap">${label.text}</text>` : "");
+  });
+  return h + "</svg>";
+}
+function spacingProps(a, b) {
+  if (b - a < 2) return "";
+  const v = S.doc.timing[`${a}-${b}`];
+  return `<div class="psec"><h4>Spacing ${a + 1} → ${b + 1}</h4>
+    <div class="chartwrap">${spacingSvg(a, b)}</div>
+    <div class="pinfo">Drag a tick to place that in-between. Ticks snap to halves and thirds of their neighbors.
+      ${Array.isArray(v) ? "This span uses its own chart." : ""} A motion path shows the same spacing as dots you can drag.</div>
+    <div>${SPACING_PRESETS.map(([k, l]) => `<button class="pbtn" data-spacing="${k}" data-span="${a}-${b}">${l}</button>`).join("")}</div></div>`;
+}
+function bindSpacing(body) {
+  body.querySelectorAll("[data-spacing]").forEach((btn) => btn.addEventListener("click", () => {
+    const [a, b] = btn.dataset.span.split("-").map(Number), n = b - a, fn = SPACING_PRESETS.find((p) => p[0] === btn.dataset.spacing)[2];
+    pushUndo();
+    if (btn.dataset.spacing === "even") delete S.doc.timing[`${a}-${b}`];
+    else { const us = []; for (let i = 1; i < n; i++) us.push(fn(n, i)); setSpacing(a, b, us); }
+    changed(); renderAll();
+  }));
+  body.querySelectorAll(".chartwrap").forEach((wrap) => {
+    let st = null;
+    const redraw = (label) => { wrap.innerHTML = spacingSvg(st.a, st.b, label); };
+    wrap.addEventListener("pointerdown", (e) => {
+      const g = e.target.closest(".grab"); if (!g) return;
+      const [a, b] = wrap.querySelector("svg").dataset.span.split("-").map(Number);
+      st = { a, b, i: +g.dataset.i, moved: false }; wrap.setPointerCapture(e.pointerId); e.preventDefault();
+    });
+    wrap.addEventListener("pointermove", (e) => {
+      if (!st) return;
+      const r = wrap.querySelector("svg").getBoundingClientRect(), us = spacingOf(st.a, st.b);
+      const u = (CH.bot - (e.clientY - r.top)) / (CH.bot - CH.top), s = snapSpacing(us, st.i, u, 5 / (CH.bot - CH.top));
+      if (!st.moved) { if (Math.abs(s.u - us[st.i]) < 1e-4) return; pushUndo(); st.moved = true; }
+      us[st.i] = s.u; setSpacing(st.a, st.b, us); markStale(); redraw({ i: st.i, text: s.label }); render();
+    });
+    const end = () => { if (st && st.moved) { st = null; changed(); renderAll(); } else st = null; };
+    wrap.addEventListener("pointerup", end); wrap.addEventListener("pointercancel", end);
+  });
 }
 function motionProps(paths) {
   if (!paths.length) return "";
@@ -748,6 +885,7 @@ cv.addEventListener("pointerdown", (e) => {
   if (t === "zoom") { zoomAt(e.altKey ? 0.5 : 2, x, y); return; }
 
   if (S.ui.picking) { pickGhost(x, y); return; }
+  { const dot = pathDotAt(x, y); if (dot) { drag = { kind: "spacing", ...dot, moved: false }; render(); return; } }
   if (t === "pen" || t === "bezsel") { bezPointerDown(x, y, e, t === "pen" ? "pen" : "select"); return; }
 
   if (t === "brush") {
@@ -834,6 +972,7 @@ cv.addEventListener("pointermove", (e) => {
     return;
   }
   if (drag.kind === "bezanchor") { bezDrag(x, y, e); return; }
+  if (drag.kind === "spacing") { dragSpacing(x, y); return; }
   if (drag.kind === "pan") { S.view.ox = drag.ox + x - drag.x; S.view.oy = drag.oy + y - drag.y; S.view.fit = false; render(); return; }
   if (drag.kind === "brush") {
     addBrushPoints(e);
@@ -891,6 +1030,7 @@ cv.addEventListener("pointerup", async (e) => {
   const d = drag; drag = null;
   if (!d) return;
   if (d.kind === "brush") await finishBrush(d.pts);
+  if (d.kind === "spacing" && d.moved) { changed(); toast("Spacing changed. Create In-betweens (Ctrl+Enter) to apply it."); }
   if (d.kind === "mpath") {
     if (d.pts.length >= 4) commitPath(d.pts); // points are >2 px apart, so this is a drag, not a click
     else { const hit = hitStroke(d.x0, d.y0, content(S.ui.frame).strokes); S.ui.sel = new Set(hit ? [hit.id] : []); } // a click selects
@@ -1298,8 +1438,9 @@ function shiftTiming(timing, f, d) {
   const out = {};
   for (const [span, ease] of Object.entries(timing)) {
     let [a, b] = span.split("-").map(Number);
+    const n0 = b - a;
     if (a > f) a += d; if (b > f) b += d;
-    out[`${a}-${b}`] = ease;
+    out[`${a}-${b}`] = b - a === n0 ? ease : resampleTiming(ease, b - a);
   }
   return out;
 }
@@ -1670,13 +1811,13 @@ function frameProps(c) {
     const missing = traceCandidates(f);
     h += `<div class="psec"><h4>Keyframe ${f + 1}</h4><div class="pinfo"><b>${k.strokes.length}</b> strokes.</div>
       ${missing.length ? `<div class="pinfo warn">${missing.length} stroke${missing.length > 1 ? "s" : ""} from keyframe ${pk.frame + 1} ${missing.length > 1 ? "are" : "is"} not in this keyframe yet, so ${missing.length > 1 ? "they disappear" : "it disappears"} halfway there. Trace ${missing.length > 1 ? "them" : "it"} with the Brush, or:</div>
-      <button class="pbtn" data-act="carry">Bring back unchanged</button>` : ""}</div>` + linkSummary(f) + motionProps(pathsAt(f));
+      <button class="pbtn" data-act="carry">Bring back unchanged</button>` : ""}</div>` + linkSummary(f) + (nextKey(f) ? spacingProps(f, nextKey(f).frame) : "") + motionProps(pathsAt(f));
   } else if (pk && nk) {
-    const span = `${pk.frame}-${nk.frame}`, ease = S.doc.timing[span] || "linear";
+    const span = `${pk.frame}-${nk.frame}`, ease = S.doc.timing[span] || "linear", chart = Array.isArray(ease);
     h += `<div class="psec"><h4>In-betweens ${pk.frame + 1}–${nk.frame + 1}</h4>
-      <div class="prow two"><label>Ease</label><select data-p="ease">${EASES.map(([v, l]) => `<option value="${v}" ${v === ease ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+      <div class="prow two"><label>Ease</label><select data-p="ease">${chart ? '<option value="" selected>Spacing chart</option>' : ""}${EASES.map(([v, l]) => `<option value="${v}" ${v === ease ? "selected" : ""}>${l}</option>`).join("")}</select></div>
       <div class="pinfo">${nk.frame - pk.frame - 1} in-between frames. Add or remove frames (F5 / Shift+F5) to change timing.</div>
-      <div class="pinfo">${S.gen.frames[f] ? (S.gen.stale ? `<span class="warn">Out of date.</span> Create In-betweens again.` : `Created (${S.gen.method}). Adjust a stroke here to pin it.`) : "Not created yet: Create In-betweens (Ctrl+Enter)."}</div></div>` + motionProps(pathsAt(f));
+      <div class="pinfo">${S.gen.frames[f] ? (S.gen.stale ? `<span class="warn">Out of date.</span> Create In-betweens again.` : `Created (${S.gen.method}). Adjust a stroke here to pin it.`) : "Not created yet: Create In-betweens (Ctrl+Enter)."}</div></div>` + spacingProps(pk.frame, nk.frame) + motionProps(pathsAt(f));
   } else {
     h += `<div class="psec"><h4>Frame ${f + 1}</h4><div class="pinfo">${pk ? `Holds keyframe ${pk.frame + 1}.` : "Empty."} Press F6 to copy the drawing into a new keyframe, or F7 for a blank keyframe to trace over.</div></div>`;
   }
@@ -1736,9 +1877,11 @@ function bindProps(s, c) {
   }));
   const ease = body.querySelector('[data-p="ease"]');
   if (ease) ease.addEventListener("change", () => {
+    if (!ease.value) return;
     const pk = prevKey(S.ui.frame), nk = nextKey(S.ui.frame);
     pushUndo(); S.doc.timing[`${pk.frame}-${nk.frame}`] = ease.value; changed(); renderAll();
   });
+  bindSpacing(body);
   body.querySelectorAll("[data-act]").forEach((b) => b.addEventListener("click", () => {
     const act = b.dataset.act, f = S.ui.frame;
     if (act === "delete") cmds.delete();

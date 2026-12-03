@@ -21,7 +21,7 @@ trimmed strokes (trim.py) draw on or off over their span instead of popping.
 from __future__ import annotations
 
 import math
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 import torch
 
@@ -40,11 +40,37 @@ EASINGS = {
 # Timing
 # --------------------------------------------------------------------------
 
+def spacing_ease(spacing) -> Callable[[float], float]:
+    """A spacing chart as an ease: `spacing` lists, for each in-between of the span, how far
+    along (0 = earlier key, 1 = later key) it sits. The ease passes through those points at
+    evenly spaced times and is linear between them, so it still applies when frames are
+    added to or removed from the span."""
+    ys = [0.0] + [float(u) for u in spacing] + [1.0]
+    if any(not 0.0 <= y <= 1.0 for y in ys) or any(b < a for a, b in zip(ys, ys[1:])):
+        raise ValueError(f"spacing chart {list(spacing)}: values must rise from 0 to 1")
+    n = len(ys) - 1
+
+    def f(t: float) -> float:
+        x = min(max(t, 0.0), 1.0) * n
+        i = min(int(x), n - 1)
+        return ys[i] + (ys[i + 1] - ys[i]) * (x - i)
+    return f
+
+
+def ease_fn(value) -> Callable[[float], float]:
+    """A span's timing: a named ease or a spacing chart (list of fractions)."""
+    if isinstance(value, (list, tuple)):
+        return spacing_ease(value)
+    if value not in EASINGS:
+        raise ValueError(f"unknown ease {value!r}")
+    return EASINGS[value]
+
+
 def eased_time(seq: Sequence) -> Dict[int, float]:
     """Global parameter for every frame: key k sits at k, eased within segments."""
     out = {}
     for i, (ka, kb) in enumerate(zip(seq.keys[:-1], seq.keys[1:])):
-        ease = EASINGS[seq.timing.get(f"{ka.frame}-{kb.frame}", "linear")]
+        ease = ease_fn(seq.timing.get(f"{ka.frame}-{kb.frame}", "linear"))
         span = kb.frame - ka.frame
         for f in range(ka.frame, kb.frame + 1):
             out[f] = i + ease((f - ka.frame) / span)

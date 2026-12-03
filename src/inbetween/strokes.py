@@ -27,7 +27,7 @@ import json
 import math
 import os
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import torch
 
@@ -133,7 +133,7 @@ class Trim:
 class Sequence:
     keys: List[Frame]
     edits: List[Frame] = field(default_factory=list)  # artist fixes on in-between frames
-    timing: Dict[str, str] = field(default_factory=dict)  # "fromFrame-toFrame" -> easing
+    timing: Dict[str, Any] = field(default_factory=dict)  # "fromFrame-toFrame" -> easing name or spacing chart
     meta: dict = field(default_factory=dict)
     paths: List[MotionPath] = field(default_factory=list)  # motion paths (version 2)
     trims: List[Trim] = field(default_factory=list)  # draw on / off (version 3)

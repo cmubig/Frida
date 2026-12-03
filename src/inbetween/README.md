@@ -46,6 +46,12 @@ shortcuts (press `?` in the editor for the full list).
   Linear). **Ease** is set per span in Properties; **F5 / Shift+F5** add or
   remove frames to change timing, as in Animate. A keyframe inserted inside a
   span (F6 / F7) splits it, and both halves keep its ease.
+- **Spacing chart**, as animators draw beside a drawing: Properties shows the
+  span from one key to the next as a vertical bar with a tick per in-between.
+  Drag a tick to place that frame; ticks snap to halves and thirds of their
+  neighbors (and to even spacing). Presets: Even, Halves into / out of a key,
+  Halves at both keys. On a highlighted motion path the same spacing shows as
+  numbered dots on the arc, and dragging a dot along the arc edits the chart.
 - Changing a stroke on an in-between **pins** it (orange diamond); the next
   Create In-betweens keeps it and re-flows the neighbors. Delete unpins.
 - **Motion Path (M)**, as in After Effects: click the strokes to move (Shift
@@ -199,6 +205,12 @@ canvas proportions like `xt`, `yt`) between the neighboring keyframes in
 `span`, at the span's eased time. Only `xt`, `yt` of the in-betweens change;
 keys, `id` and `order` don't. Paths are never painted. The frames file that
 `paint_frames.py` reads is unchanged (still version 1).
+
+`timing` maps a span to a named ease (`linear`, `ease_in`, `ease_out`,
+`ease_in_out`) or to a spacing chart: a list with, for each in-between, how far
+along it sits (0 = earlier key, 1 = later key), rising, e.g. `"0-4": [0.5,
+0.75, 0.875]` (halves into frame 4). The chart is read as the ease through
+those points, linear between them, so it still applies if frames are added.
 
 `trims` (version 3) make strokes draw on (`draw_on`: the stroke is only in the
 later key of `span`) or draw off (`draw_off`: only in the earlier key) over the

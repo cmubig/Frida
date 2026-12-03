@@ -881,3 +881,95 @@ def test_bezier_selection_selects_touched_strokes(server):
         assert pg.evaluate("S.doc.keys[0].strokes.length") == 3   # selecting never draws
         assert errors == []
         browser.close()
+
+
+def test_spacing_chart(server):
+    """Spacing, as animators chart it: drag a motion path's in-between dots or the chart's
+    ticks in Properties; ticks snap to halves; presets; F5 and F6 keep the curve."""
+    with playwright.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch()
+        except Exception as e:
+            pytest.skip(f"no Chromium: {e}")
+        pg = browser.new_page(viewport={"width": 1440, "height": 900})
+        errors = []
+        pg.on("pageerror", lambda e: errors.append(str(e)))
+        pg.goto(server)
+        pg.wait_for_function("S.cfg && S.doc")
+        st = pg.locator("#canvas").bounding_box()
+
+        def scr(px, py):
+            v = pg.evaluate("[S.view.ox, S.view.oy, S.view.scale, S.cfg.canvas_width_m/S.cfg.canvas_height_m]")
+            return st["x"] + v[0] + px * v[2] * v[3], st["y"] + v[1] + py * v[2]
+
+        def drag(pts):
+            pg.mouse.move(*scr(*pts[0]))
+            pg.mouse.down()
+            for q in pts[1:]:
+                pg.mouse.move(*scr(*q), steps=2)
+            pg.mouse.up()
+            pg.wait_for_function("!pendingFit", timeout=30000)
+
+        drag([(0.2 + 0.01 * i, 0.6) for i in range(11)])
+        pg.evaluate("goto(8)")
+        pg.keyboard.press("F6")
+        pg.evaluate("pushUndo(); keyAt(8).strokes[0].xt += 0.4; changed(); renderAll();")
+        pg.evaluate("goto(0)")
+        pg.keyboard.press("m")
+        pg.keyboard.press("Control+a")
+        drag([(0.25 + 0.4 * i / 20, 0.6 - 0.3 * (1 - (2 * i / 20 - 1) ** 2)) for i in range(21)])
+        assert pg.evaluate("spacingOf(0, 8)") == pytest.approx([i / 8 for i in range(1, 8)])
+
+        # drag frame 5's dot (index 3) along the path near two thirds of the way from frame 4 to 6
+        q = "fittedPath(S.doc.paths[0])"
+        start = pg.evaluate(f"toScreen(pointAt({q}, easedT(0, 8, 4)))")
+        near = pg.evaluate(f"toScreen(pointAt({q}, 0.545))")
+        pg.mouse.move(st["x"] + start[0], st["y"] + start[1])
+        pg.mouse.down()
+        pg.mouse.move(st["x"] + near[0], st["y"] + near[1], steps=6)
+        pg.mouse.up()
+        us = pg.evaluate("S.doc.timing['0-8']")
+        assert isinstance(us, list) and len(us) == 7
+        assert us[3] == pytest.approx(3 / 8 + (5 / 8 - 3 / 8) * 2 / 3, abs=1e-4)  # snapped to ⅔
+        assert us[:3] + us[4:] == pytest.approx([1 / 8, 2 / 8, 3 / 8, 5 / 8, 6 / 8, 7 / 8], abs=1e-4)  # others unchanged
+        pg.keyboard.press("Control+z")
+        assert "0-8" not in pg.evaluate("S.doc.timing")
+
+        # the chart in Properties: drag frame 2's tick (index 0) near halfway between key 1 and frame 3
+        pg.evaluate("S.ui.sel.clear(); goto(1); renderAll()")
+        grab = pg.locator('.chart .grab[data-i="0"]').bounding_box()
+        svg = pg.locator(".chart").bounding_box()
+        y_half = svg["y"] + 184 - (2 / 8 / 2 + 0.004) * 168  # 0.129, within snap of 0.125
+        pg.mouse.move(grab["x"] + grab["width"] / 2, grab["y"] + grab["height"] / 2)
+        pg.mouse.down()
+        pg.mouse.move(grab["x"] + grab["width"] / 2, y_half - 30, steps=3)
+        pg.mouse.move(grab["x"] + grab["width"] / 2, y_half, steps=3)
+        pg.mouse.up()
+        assert pg.evaluate("S.doc.timing['0-8'][0]") == pytest.approx(0.125, abs=1e-4)  # snapped to ½
+        assert pg.locator('[data-p="ease"]').input_value() == ""  # shows "Spacing chart"
+
+        # presets
+        pg.locator('[data-spacing="halves_b"]').click()
+        assert pg.evaluate("S.doc.timing['0-8']") == pytest.approx([1 - 0.5 ** i for i in range(1, 8)], abs=1e-4)
+        chart = pg.evaluate("S.doc.timing['0-8']")
+
+        # F6 at frame 4 splits the chart without moving any frame
+        before = pg.evaluate("[1,2,3,4,5,6,7].map(g => easedT(0, 8, g))")
+        pg.evaluate("goto(4)")
+        pg.keyboard.press("F6")
+        u4 = before[3]
+        after = [u * u4 for u in pg.evaluate("[1,2,3].map(g => easedT(0, 4, g))")]
+        assert after == pytest.approx(before[:3], abs=1e-3)
+        rest = pg.evaluate("[5,6,7].map(g => easedT(4, 8, g))")
+        assert [u4 + r * (1 - u4) for r in rest] == pytest.approx(before[4:], abs=1e-3)
+        pg.keyboard.press("Control+z")
+        assert pg.evaluate("S.doc.timing['0-8']") == pytest.approx(chart)
+
+        # F5 inside the span adds a frame; the chart keeps its curve
+        pg.evaluate("goto(3)")
+        pg.keyboard.press("F5")
+        us9 = pg.evaluate("S.doc.timing['0-9']")
+        assert len(us9) == 8
+        assert pg.evaluate("spacingEase(S.doc.timing['0-9'])(0.5)") == pytest.approx(pg.evaluate(f"spacingEase({chart})(0.5)"), abs=0.01)  # resampled curve
+        assert errors == []
+        browser.close()

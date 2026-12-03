@@ -535,3 +535,24 @@ def test_trim_pin_refine_versions_and_export(r, tmp_path):
     painting, _ = build_plans([frames[3]], opt)[3]
     assert "line" in frames[3].strokes
     assert len(painting.brush_strokes) == 2
+
+
+def test_spacing_chart_ease():
+    """A span's timing can be a spacing chart: one fraction per in-between, as an animator
+    charts it. It passes through those points and keeps its curve when frames change."""
+    from inbetween.interpolate import ease_fn, eased_time, spacing_ease
+    from inbetween.strokes import sequence_from_dict
+    chart = [0.5, 0.75, 0.875]  # halves into the later key, 4-frame span
+    e = spacing_ease(chart)
+    for i, u in enumerate(chart, start=1):
+        assert abs(e(i / 4) - u) < 1e-12
+    assert e(0) == 0 and e(1) == 1 and abs(e(1 / 8) - 0.25) < 1e-12  # linear between points
+    assert ease_fn("ease_in")(0.5) == 0.25
+    with pytest.raises(ValueError):
+        spacing_ease([0.6, 0.4])  # ticks out of order
+    with pytest.raises(ValueError):
+        ease_fn("bounce")
+    seq = sequence_from_dict({"format": "frida-inbetween", "version": 2, "keys": [{"frame": 0, "strokes": []}, {"frame": 4, "strokes": []}],
+                              "edits": [], "timing": {"0-4": chart}})
+    te = eased_time(seq)
+    assert [round(te[f], 6) for f in range(5)] == [0, 0.5, 0.75, 0.875, 1]
