@@ -147,3 +147,13 @@ textarea.notes { width: 100%; box-sizing: border-box; font: inherit; font-size: 
 .conf.high { background: rgba(42,138,58,.18); }
 .conf.medium { background: rgba(220,160,20,.22); }
 .conf.low { background: rgba(210,60,40,.2); }
+/* markup on the paper: notes and approve labels */
+#markchips { position: absolute; inset: 0; pointer-events: none; }
+#markchips .chip { position: absolute; pointer-events: auto; display: flex; align-items: center; gap: 4px; background: rgba(255,255,255,.95); color: #222; border: 1px solid rgba(30,120,230,.7); border-radius: 12px; padding: 2px 4px 2px 9px; font-size: 12px; white-space: nowrap; box-shadow: 0 1px 4px rgba(0,0,0,.25); }
+#markchips .chip.approved { border-color: #2a8a3a; color: #2a8a3a; }
+#markchips .chip.rejected { opacity: .5; text-decoration: line-through; }
+#markchips .chip button { border: 0; background: #eee; border-radius: 9px; width: 20px; height: 20px; cursor: pointer; font-size: 12px; line-height: 20px; padding: 0; }
+#markchips .chip button[data-chip-ok]:hover { background: #cdeccd; }
+#markchips .chip button[data-chip-no]:hover { background: #f3d0cc; }
+#markchips .conf { color: #333; }
+.noteinput { position: absolute; z-index: 5; font: italic 15px 'Segoe Print', 'Comic Sans MS', cursive; color: #e63c28; background: rgba(255,255,255,.9); border: 1px dashed #e63c28; padding: 2px 6px; min-width: 160px; }

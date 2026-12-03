@@ -293,6 +293,7 @@ function render() {
     ctx.beginPath(); drag.pts.forEach((pt, i) => { const [x, y] = toScreen(pt); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); ctx.stroke(); ctx.restore();
   }
   if (pendingFit) drawLive(pendingFit, true);
+  placeChips();
   updateModeHint();
 }
 // --------------------------------------------------------- reference ---
@@ -885,6 +886,11 @@ function hitGhost(x, y) {
 // The note reader is a small word list for now; a language model can replace readNote() later
 // with the same output (a list of items).
 S.ui.marks = []; S.ui.notes = ""; S.ui.plan = null;
+S.ui.paperNotes = []; // notes written on the paper: { span, at: [x, y] proportions, text }
+S.ui.approvedSig = new Set(); // items already approved (not proposed again when the plan updates)
+const notesHere = (a, b) => S.ui.paperNotes.filter((n) => n.span === `${a}-${b}`);
+const noteText = (a, b) => [S.ui.notes || "", ...notesHere(a, b).map((n) => n.text)].filter(Boolean).join(". ");
+const itemSig = (it) => `${it.kind}|${it.unit && it.kind === "path" ? it.markId : ""}|${it.turns || ""}|${it.preset || ""}`;
 function turning(pts) { // total signed turn of a polyline in screen space (+ = clockwise)
   const P = pts.map(toScreen); let tot = 0, prev = null;
   for (let i = 1; i < P.length; i++) {
@@ -950,7 +956,7 @@ function gridBox(ids, k) {
 function readUnits(a, b) { // the editor's own reading: marks by shape, the note by a word list
   const marks = marksHere(a, b), paths = marks.filter((m) => m.kind === "path"), loops = marks.filter((m) => m.kind === "loop");
   const main = paths.length ? paths.reduce((x, y) => (cumLen(y.pts).pop() > cumLen(x.pts).pop() ? y : x)) : null;
-  const note = readNote(S.ui.notes || ""), units = [];
+  const note = readNote(noteText(a, b)), units = [];
   const unit = (motion, extra) => units.push({ id: `u${units.length + 1}`, motion, mark: null, turns: null, preset: null,
     target: { description: `as in keyframe ${b + 1}` }, secondary: { text: [], numbers: [] }, temporal_order: 1, ambiguous: [], ...extra });
   if (main) unit("travel", { mark: main.id, path: { description: `along ${main.id}` }, confidence: "high",
@@ -959,9 +965,10 @@ function readUnits(a, b) { // the editor's own reading: marks by shape, the note
     summary: `from loop ${l.id}` });
   for (const it of note.items) {
     if (it.kind === "spin" && loops.length) continue; // a drawn loop wins over a written spin
-    if (it.kind === "spin") unit("spin", { turns: it.turns, path: { description: "from the note" }, confidence: "medium",
+    const at = notesHere(a, b).length ? notesHere(a, b)[0].at : null;
+    if (it.kind === "spin") unit("spin", { at, turns: it.turns, path: { description: "from the note" }, confidence: "medium",
       secondary: { text: [it.why], numbers: [Math.abs(it.turns)] }, summary: `spin from the note: ${it.why}` });
-    if (it.kind === "timing") unit("timing", { preset: it.preset, path: { description: it.why }, confidence: "high",
+    if (it.kind === "timing") unit("timing", { at, preset: it.preset, path: { description: it.why }, confidence: "high",
       secondary: { text: [it.why], numbers: [] }, summary: it.why });
   }
   const amb = note.unread.length ? [`not understood in the note: ${note.unread.map((w) => `"${w}"`).join(", ")}`] : [];
@@ -987,12 +994,16 @@ function unitsToPlan(a, b, res) {
     error: "No layer: select the object's strokes, or start the arrow on the object (it must be in both keyframes)." };
   const items = [];
   for (const u of res.units) {
-    const base = { unit: u.id, confidence: u.confidence, ambiguous: u.ambiguous || [], why: u.summary || "", state: "proposed" };
+    // label beside its mark: right of a loop, at the middle of a path; under a note
+    const m = byId[u.mark], anchorPt = m ? (m.kind === "loop" ? m.pts.reduce((t, p) => (p[0] > t[0] ? p : t)) : m.pts[Math.floor(m.pts.length / 2)])
+      : u.at ? [u.at[0], u.at[1] + 0.06] : null;
+    const base = { unit: u.id, markId: u.mark || null, at: anchorPt, confidence: u.confidence, ambiguous: u.ambiguous || [], why: u.summary || "", state: "proposed" };
     if (u.motion === "travel" && byId[u.mark]) items.push({ kind: "path", points: byId[u.mark].pts, ...base,
       why: `${u.summary || `along ${u.mark}`}; bent so it starts and ends on the object in keyframes ${a + 1} and ${b + 1}` });
     if (u.motion === "spin" && u.turns) items.push({ kind: "spin", turns: u.turns, ...base });
     if (u.motion === "timing" && SPACING_PRESETS.some((p) => p[0] === u.preset)) items.push({ kind: "timing", preset: u.preset, ...base });
   }
+  for (const it of items) if (S.ui.approvedSig.has(itemSig(it))) it.state = "approved";
   const gb = gridBox(layer.ids, ka);
   return { a, b, ids: layer.ids, how: layer.how, items, units: res.units, ambiguous: res.ambiguous, source: res.source, model: res.model,
            layerBox: gb };
@@ -1027,7 +1038,7 @@ async function askModel() {
   let res;
   try {
     toast("Asking the language model…");
-    res = await api("/api/interpret", { image: notationImage(), note: S.ui.notes || "" });
+    res = await api("/api/interpret", { image: notationImage(), note: noteText(a, b) });
   } catch (e) { return toast(`${e.message || e}`); }
   S.ui.tool = prevTool;
   S.ui.plan = unitsToPlan(a, b, { units: res.units, ambiguous: res.units.flatMap((u) => u.ambiguous || []), source: "language model", model: res.model });
@@ -1071,7 +1082,7 @@ function approveItems(list) {
       if (it.preset === "even") delete S.doc.timing[span];
       else { const us = []; for (let i = 1; i < n; i++) us.push(fn(n, i)); setSpacing(P.a, P.b, us); }
     }
-    it.state = "approved";
+    it.state = "approved"; S.ui.approvedSig.add(itemSig(it));
   }
   changed(); renderAll();
   toast(`Approved ${todo.length} item${todo.length > 1 ? "s" : ""}. Create In-betweens (Ctrl+Enter) to see the motion.`);
@@ -1079,26 +1090,63 @@ function approveItems(list) {
 function markupProps() {
   const P = S.ui.plan, sp = spanHere(S.ui.frame);
   let h = `<div class="psec"><h4>Markup${sp ? ` ${sp[0] + 1} → ${sp[1] + 1}` : ""}</h4>
-    <div class="pinfo">Draw on the frame: an arrow or curve for where the object travels, a loop for a spin.
-      Select the object's strokes first, or start the arrow on it. Write how it moves:</div>
-    <textarea class="notes" data-markup="notes" rows="3" placeholder="e.g. slow in, spin twice">${S.ui.notes || ""}</textarea>
-    <div><button class="pbtn" data-markup="plan">Plan motion</button><button class="pbtn" data-markup="ask">Ask a language model</button><button class="pbtn" data-markup="clear">Clear markup</button></div></div>`;
-  if (P) {
-    h += `<div class="psec"><h4>Proposed motion</h4>`;
-    if (P.error) h += `<div class="pinfo warn">${P.error}</div>`;
-    else {
-      h += `<div class="pinfo">Read by the ${P.source}${P.model ? ` (${P.model})` : ""}. Layer: <b>${P.ids.length}</b> stroke${P.ids.length > 1 ? "s" : ""} (${P.how}), grid box ${P.layerBox.join(", ")}. Target: keyframe ${P.b + 1} as drawn. Nothing else moves.</div>`;
-      if (!P.items.length) h += `<div class="pinfo warn">No motion read yet: draw an arrow or a loop, or write a note.</div>`;
-      P.items.forEach((it, i) => {
-        h += `<div class="planitem ${it.state}"><span>${planItemText(it)}</span>` +
-          (it.state === "proposed" ? `<button class="pbtn" data-approve="${i}">Approve</button><button class="pbtn" data-reject="${i}">Reject</button>` : `<b>${it.state}</b>`) + `</div>`;
-      });
-      if (P.items.some((it) => it.state === "proposed")) h += `<button class="pbtn" data-markup="approveall">Approve all</button>`;
-    }
-    if (P.ambiguous && P.ambiguous.length) h += `<div class="pinfo warn">Unsure: ${P.ambiguous.join("; ")}</div>`;
-    h += `</div>`;
-  }
-  return h;
+    <div class="pinfo">Draw on the paper: an arrow for where it travels, a loop for a spin.
+      Double-click (or T) to write a note on the paper. Approve with ✓ next to each item.</div>
+    <div><button class="pbtn" data-markup="ask">Ask a language model</button><button class="pbtn" data-markup="clear">Clear markup</button></div>`;
+  if (P && P.error) h += `<div class="pinfo warn">${P.error}</div>`;
+  else if (P) h += `<div class="pinfo">${P.ids.length} stroke${P.ids.length > 1 ? "s" : ""} move (${P.how}); everything else stays. Ends on keyframe ${P.b + 1} as drawn. Read by the ${P.source}${P.model ? ` (${P.model})` : ""}.</div>`;
+  if (P && P.ambiguous && P.ambiguous.length) h += `<div class="pinfo warn">Unsure: ${P.ambiguous.join("; ")}</div>`;
+  return h + `</div>`;
+}
+// The plan's items as small labels on the paper, next to the mark or note they came from.
+function chipText(it) {
+  if (it.kind === "path") return "travel along " + (it.markId || "the arrow");
+  if (it.kind === "spin") return `spin ${Math.abs(it.turns)}× ${it.turns > 0 ? "clockwise" : "counterclockwise"}`;
+  if (it.kind === "timing") return SPACING_PRESETS.find((p) => p[0] === it.preset)[1].toLowerCase();
+  return it.kind;
+}
+function renderChips() {
+  let box = $("markchips");
+  if (!box) { box = document.createElement("div"); box.id = "markchips"; $("stage").appendChild(box); }
+  const P = S.ui.plan, sp = spanHere(S.ui.frame);
+  const show = P && !P.error && sp && `${sp[0]}-${sp[1]}` === `${P.a}-${P.b}` && (S.ui.tool === "markup" || P.items.some((it) => it.state === "proposed"));
+  box.innerHTML = !show ? "" : P.items.map((it, i) => `<div class="chip ${it.state}" data-i="${i}">
+      <span>${chipText(it)}${it.confidence && it.state === "proposed" ? ` <i class="conf ${it.confidence}">${it.confidence}</i>` : ""}</span>
+      ${it.state === "proposed" ? `<button data-chip-ok="${i}" title="Approve">✓</button><button data-chip-no="${i}" title="Reject">✕</button>` : `<b>${it.state === "approved" ? "✓" : "✕"}</b>`}</div>`).join("");
+  box.querySelectorAll("[data-chip-ok]").forEach((b) => b.addEventListener("click", (e) => { e.stopPropagation(); approveItems([S.ui.plan.items[+b.dataset.chipOk]]); }));
+  box.querySelectorAll("[data-chip-no]").forEach((b) => b.addEventListener("click", (e) => { e.stopPropagation(); S.ui.plan.items[+b.dataset.chipNo].state = "rejected"; renderAll(); }));
+  placeChips();
+}
+function placeChips() {
+  const box = $("markchips"), P = S.ui.plan;
+  if (!box || !P || !P.items) return;
+  const used = [];
+  box.querySelectorAll(".chip").forEach((el) => {
+    const it = P.items[+el.dataset.i];
+    let [x, y] = it.at ? toScreen(it.at) : [20, 20];
+    x += 12; y -= 10;
+    while (used.some(([ux, uy]) => Math.abs(ux - x) < 120 && Math.abs(uy - y) < 26)) y += 28; // don't stack labels
+    used.push([x, y]);
+    el.style.left = `${x}px`; el.style.top = `${y}px`;
+  });
+}
+// Writing a note on the paper: a small text field where you double-clicked (or pressed T).
+let lastPointer = null;
+function startNote(x, y) {
+  const sp = spanHere(S.ui.frame);
+  if (!sp) return toast("Markup plans the motion from this keyframe to the next. Add the next keyframe first (F6 / F7).");
+  const inp = document.createElement("input");
+  inp.type = "text"; inp.className = "noteinput"; inp.placeholder = "slow in, spin twice…";
+  inp.style.left = `${x}px`; inp.style.top = `${y - 12}px`;
+  $("stage").appendChild(inp); inp.focus();
+  let done = false;
+  const finish = (keep) => {
+    if (done) return; done = true;
+    const text = inp.value.trim(); inp.remove();
+    if (keep && text) { S.ui.paperNotes.push({ span: `${sp[0]}-${sp[1]}`, at: toProp(x, y), text }); planMotion(); }
+  };
+  inp.addEventListener("keydown", (e) => { if (e.key === "Enter") finish(true); if (e.key === "Escape") finish(false); });
+  inp.addEventListener("blur", () => finish(true));
 }
 function bindMarkup(body) {
   const ta = body.querySelector('[data-markup="notes"]');
@@ -1106,7 +1154,7 @@ function bindMarkup(body) {
   const on = (sel, fn) => { const el = body.querySelector(sel); if (el) el.addEventListener("click", fn); };
   on('[data-markup="plan"]', planMotion);
   on('[data-markup="ask"]', askModel);
-  on('[data-markup="clear"]', () => { S.ui.marks = []; S.ui.plan = null; renderAll(); });
+  on('[data-markup="clear"]', () => { S.ui.marks = []; S.ui.paperNotes = []; S.ui.plan = null; renderAll(); });
   on('[data-markup="approveall"]', () => approveItems(S.ui.plan.items));
   body.querySelectorAll("[data-approve]").forEach((el) => el.addEventListener("click", () => approveItems([S.ui.plan.items[+el.dataset.approve]])));
   body.querySelectorAll("[data-reject]").forEach((el) => el.addEventListener("click", () => { S.ui.plan.items[+el.dataset.reject].state = "rejected"; renderAll(); }));
@@ -1132,6 +1180,8 @@ function drawMarkup() {
     }
   }
   if (drag && drag.kind === "mark") line(drag.pts, "rgba(230,60,40,.85)", 2.5);
+  ctx.fillStyle = "rgba(230,60,40,.95)"; ctx.font = "italic 15px 'Segoe Print', 'Comic Sans MS', cursive";
+  for (const n of S.ui.paperNotes) if (n.span === span) { const [x, y] = toScreen(n.at); ctx.fillText(n.text, x, y + 5); }
   const P = S.ui.plan; // the proposed path, bent to the keys, with a tick per frame
   if (P && P.ids.length && span === `${P.a}-${P.b}`) {
     const it = P.items.find((x) => x.kind === "path" && x.state === "proposed");
@@ -1250,6 +1300,7 @@ cv.addEventListener("pointerdown", (e) => {
 });
 
 cv.addEventListener("pointermove", (e) => {
+  lastPointer = [e.offsetX, e.offsetY];
   const x = e.offsetX, y = e.offsetY;
   if (!drag) {
     cv.style.cursor = { hand: "grab", zoom: "zoom-in", brush: "crosshair", motion: "crosshair", link: "pointer", pen: "crosshair", bezsel: "crosshair" }[tool()] || "default";
@@ -1320,7 +1371,7 @@ cv.addEventListener("pointerup", async (e) => {
   const d = drag; drag = null;
   if (!d) return;
   if (d.kind === "brush") await finishBrush(d.pts);
-  if (d.kind === "mark" && d.pts.length >= 3) { S.ui.marks.push({ span: d.span, pts: d.pts }); S.ui.plan = null; }
+  if (d.kind === "mark" && d.pts.length >= 3) { S.ui.marks.push({ span: d.span, pts: d.pts }); planMotion(); }
   if (d.kind === "spacing" && d.moved) { changed(); toast("Spacing changed. Create In-betweens (Ctrl+Enter) to apply it."); }
   if (d.kind === "mpath") {
     if (d.pts.length >= 4) commitPath(d.pts); // points are >2 px apart, so this is a drag, not a click
@@ -1331,6 +1382,7 @@ cv.addEventListener("pointerup", async (e) => {
 
 cv.addEventListener("dblclick", (e) => {
   if (S.ui.bez && (tool() === "pen" || tool() === "bezsel")) { e.preventDefault(); bezFinish(false); }
+  if (tool() === "markup") { e.preventDefault(); S.ui.marks = S.ui.marks.filter((m) => m.pts.length >= 3); startNote(e.offsetX, e.offsetY); }
 });
 
 cv.addEventListener("wheel", (e) => {
@@ -2010,6 +2062,7 @@ document.addEventListener("keydown", (e) => {
   if (k === "p" || k === "P") return run("togglePreview");
   if (k === "r" || k === "R") return run("toggleReference");
   if (k === "?") return run("shortcuts");
+  if ((k === "t" || k === "T") && S.ui.tool === "markup") { e.preventDefault(); const p = lastPointer || [cv.clientWidth / 2, cv.clientHeight / 2]; return startNote(p[0], p[1]); }
   if (k === " ") { e.preventDefault(); if (!S.ui.spaceHand) { S.ui.spaceHand = true; cv.style.cursor = "grab"; } return; }
   const t = TOOLKEYS[k.toLowerCase()];
   if (t) { setTool(t); e.preventDefault(); }
@@ -2195,7 +2248,7 @@ function updateModeHint() {
   else if (S.ui.tool === "pen") t = S.ui.bez ? "Pen · click = sharp point, drag = curve (Alt breaks the handles) · click first point to close · Enter finishes · Esc cancels" : "Pen · click to start a line (drag for a curve)";
   else if (S.ui.tool === "bezsel") t = S.ui.bez ? "Bezier Selection · click / drag points · click first point or Enter to select · Esc cancels" : "Bezier Selection · outline an area; every stroke it touches is selected (Shift adds)";
   else if (S.ui.tool === "subselection" && S.ui.sel.size) t = "Subselection · squares move corners · round handles set how wide each curve is";
-  else if (S.ui.tool === "markup") t = "Markup · draw an arrow (travel) or a loop (spin), write a note, then Plan motion";
+  else if (S.ui.tool === "markup") t = "Markup · draw an arrow (travel) or a loop (spin); double-click to write a note; ✓ to approve";
   else if (S.ui.tool === "motion") t = S.ui.sel.size ? "Motion Path · drag the path the selected strokes travel" : "Motion Path · click the strokes to move";
   else if (c.mode === "key" && traceCandidates(f).length && S.ui.onion) t = "Keyframe · tracing over onion skin";
   else if (c.mode === "key") t = "Keyframe";
@@ -2225,6 +2278,7 @@ function showShortcuts() {
 $("modalclose").onclick = () => { $("modal").hidden = true; };
 
 function renderAll() {
+  renderChips();
   document.querySelectorAll(".tool").forEach((b) => b.classList.toggle("active", b.dataset.tool === S.ui.tool));
   $("tl-onion").classList.toggle("on", S.ui.onion);
   $("tl-preview").classList.toggle("on", S.ui.preview);

@@ -1018,9 +1018,12 @@ def test_markup_plans_motion(server):
         # arrow from the object, arcing up and over; a loop drawn clockwise on screen
         drag([(0.225 + 0.4 * i / 20, 0.6 - 0.35 * (1 - (2 * i / 20 - 1) ** 2)) for i in range(21)], wait=False)
         drag([(0.45 + 0.05 * math.cos(2 * math.pi * i / 24), 0.5 + 0.08 * math.sin(2 * math.pi * i / 24)) for i in range(25)], wait=False)
-        pg.fill('[data-markup="notes"]', "slow in please, and wobble")
-        pg.click('[data-markup="plan"]')
+        # a note written on the paper (double-click, type, Enter); the plan updates by itself
+        pg.mouse.dblclick(*scr(0.6, 0.75))
+        pg.keyboard.type("slow in please, and wobble")
+        pg.keyboard.press("Enter")
         plan = pg.evaluate("S.ui.plan")
+        assert pg.evaluate("S.ui.paperNotes.length") == 1 and len(pg.evaluate("S.ui.marks")) == 2
         assert sorted(plan["ids"]) == sorted(ids[:2])  # the object only, not the far stroke
         kinds = [(it["kind"], it.get("turns"), it.get("preset")) for it in plan["items"]]
         assert ("path", None, None) in kinds and ("spin", 1, None) in kinds and ("timing", None, "halves_b") in kinds
@@ -1043,7 +1046,10 @@ def test_markup_plans_motion(server):
         assert sorted(plan["ids"]) == sorted(ids[:2]) and plan["how"] == "the model's source box"
         assert [it["kind"] for it in plan["items"]] == ["path", "spin", "timing"]
         assert any("wobble" in x for x in plan["ambiguous"])
-        pg.click('[data-markup="approveall"]')
+        assert pg.locator("#markchips .chip").count() == 3  # one label per item, on the paper
+        for _ in range(3):
+            pg.locator("#markchips [data-chip-ok]").first.click()
+        assert pg.evaluate("S.ui.plan.items.every(it => it.state === 'approved')")
         path = pg.evaluate("S.doc.paths[0]")
         assert path["spin"] == 1 and sorted(path["ids"]) == sorted(ids[:2]) and len(path["points"]) > 10
         assert pg.evaluate("S.doc.timing['0-8']") == pytest.approx([1 - 0.5 ** i for i in range(1, 8)], abs=1e-4)

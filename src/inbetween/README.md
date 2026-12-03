@@ -49,18 +49,20 @@ shortcuts (press `?` in the editor for the full list).
 - **Markup (K)**: mark up a layer the way you would on paper, then approve the plan.
   Draw an arrow or curve for where the object travels and a loop for a spin (its
   direction is read from how you drew it); write a note such as "slow in",
-  "slow in and out" or "spin twice counterclockwise". The object is the selected
+  "slow in and out" or "spin twice counterclockwise" right on the paper (double-click,
+  or T, then type; Enter). The plan updates after every mark or note and shows each
+  item as a label next to its mark or note, with ✓ (approve) and ✕ (reject). The object is the selected
   strokes, or else the strokes the arrow starts on (and strokes touching them);
   nothing else moves. The next keyframe is the implicit input: the path is bent so
   its ends land on the object in both keys, and spins are whole turns, so both keys
-  stay exact. **Plan motion** lists proposed items (travel path, spin, timing), shown
-  as a dashed path with a tick per frame; **Approve** writes each into the document
-  (motion path, its `spin`, the spacing chart), **Reject** drops it. Words the note
+  stay exact. The proposed travel path shows as a dashed path with a tick per frame;
+  approving writes each item into the document (motion path, its `spin`, the spacing
+  chart); approved items stay approved when the plan updates. Words the note
   reader did not understand are listed. Marks and proposals are never painted or saved.
   Both readings produce **motion units** in the format of Notational Animating (Shi et
   al., CHI 2026): Source, Path, Target (here always the next keyframe as drawn), a 30x30
-  grid box, a summary, a confidence and what was unclear. **Plan motion** reads marks by
-  shape and the note by a word list; **Ask a language model** sends the frame (marks
+  grid box, a summary, a confidence and what was unclear. The editor reads marks by
+  shape and the notes by a word list; **Ask a language model** (Properties) sends the frame (marks
   numbered M1, M2, ..., grid drawn on) and the note to a vision-language model
   (`notation.py`, OpenAI chat completions; needs `OPENAI_API_KEY` on the machine running
   the editor, model `NOTATION_MODEL`, default `o3`). Its units name the marks; motion it
