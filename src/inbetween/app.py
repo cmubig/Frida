@@ -165,6 +165,9 @@ def make_handler(state: State):
                 from .export_plans import plans_zip
                 frames = frames_from_dict(req["frames"])
                 return plans_zip(frames, state.frida_opt(), json.dumps(req["frames"], indent=1))
+            if self.path == "/api/interpret":  # markup -> motion units by a language model (notation.py)
+                from .notation import interpret
+                return interpret(req["image"], req.get("note", ""), req.get("model"))
             if self.path == "/api/render":
                 r = state.renderer(req.get("response"), int(req.get("height", 384)))
                 strokes = [Stroke.from_dict(d) for d in req.get("strokes", [])]

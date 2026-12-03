@@ -1,0 +1,119 @@
+"""Reading an animator's markup as motion units (the Markup tool's interpretation step).
+
+The unit format follows Notational Animating (Shi, Wei, Zhao, Zhao, Kazi, CHI 2026): each
+notation decomposes into atomic units of Source (what moves), Path (how), Target (where it
+ends), placed on a 30x30 grid over the frame, with secondary notations (text, numbers),
+a summary, temporal order, a confidence and any ambiguity. Two differences, both on
+purpose:
+
+* the Target is always the animator's next keyframe of the same object (an implicit input),
+  never something the model invents, and
+* the Path's motion is chosen from a small fixed vocabulary that maps onto stroke
+  in-betweening (travel along a mark, spin whole turns, a timing chart), so whatever the
+  model says, every frame stays a list of the artist's own strokes.
+
+The editor builds the same units itself from the marks and a word list (no model needed);
+`interpret()` asks a vision-language model instead, when the machine running the editor
+has OPENAI_API_KEY set. The request is the frame with the marks numbered and a 30x30 grid
+drawn on it, plus the written note, as in the paper.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import urllib.request
+from typing import List
+
+GRID = 30
+MOTIONS = ("travel", "spin", "timing")
+PRESETS = ("even", "halves_b", "halves_a", "halves_ab")
+CONFIDENCE = ("low", "medium", "high")
+
+PROMPT = f"""You read an animator's markup on one frame of a painted animation.
+The image shows the frame with a {GRID}x{GRID} grid (columns and rows 0-{GRID - 1}, origin top-left).
+Red marks are the animator's notations, numbered M1, M2, ... at their start. Their note is below.
+The object is animated from this keyframe to the animator's NEXT keyframe, which is fixed:
+you never invent where it ends, and you never change how it looks.
+
+Decompose the markup into atomic motion units. Each unit is one of:
+- "travel": the object follows a drawn mark (give its id in "mark"),
+- "spin": whole extra turns ("turns": integer, + = clockwise on screen) on top of the travel,
+- "timing": spacing of the in-betweens, "preset" one of
+  "even", "halves_b" (slows into the next key), "halves_a" (starts slow), "halves_ab" (slow in and out).
+Motion you cannot express with these (e.g. squash, bounce, follow-through) goes in "ambiguous"
+with a short reason; do not force it into a unit.
+
+Answer with JSON only: {{"units": [unit, ...]}}, each unit:
+{{"id": "u1", "motion": "travel"|"spin"|"timing", "mark": "M1" or null, "turns": int or null,
+  "preset": str or null,
+  "source": {{"description": str, "roi_grid_box": [x1, y1, x2, y2]}},
+  "path": {{"description": str}},
+  "target": {{"description": "as in the next keyframe"}},
+  "secondary": {{"text": [str], "numbers": [number]}},
+  "summary": str, "temporal_order": int,
+  "confidence": "low"|"medium"|"high", "ambiguous": [str]}}
+"""
+
+
+def validate_units(units) -> List[dict]:
+    """Keep well-formed units; raise if nothing usable is left."""
+    if isinstance(units, dict):
+        units = units.get("units", [])
+    out = []
+    for i, u in enumerate(units if isinstance(units, list) else []):
+        if not isinstance(u, dict) or u.get("motion") not in MOTIONS:
+            continue
+        u = dict(u)
+        u.setdefault("id", f"u{i + 1}")
+        if u["motion"] == "spin":
+            try:
+                u["turns"] = int(u.get("turns") or 0)
+            except (TypeError, ValueError):
+                continue
+            if not u["turns"]:
+                continue
+        if u["motion"] == "timing" and u.get("preset") not in PRESETS:
+            continue
+        if u["motion"] == "travel" and not isinstance(u.get("mark"), str):
+            continue
+        box = (u.get("source") or {}).get("roi_grid_box")
+        if box is not None:
+            try:
+                box = [min(max(int(round(float(v))), 0), GRID - 1) for v in box][:4]
+                u["source"] = {**u["source"], "roi_grid_box": box if len(box) == 4 else None}
+            except (TypeError, ValueError):
+                u["source"] = {**u["source"], "roi_grid_box": None}
+        if u.get("confidence") not in CONFIDENCE:
+            u["confidence"] = "medium"
+        u["ambiguous"] = [str(a) for a in (u.get("ambiguous") or [])]
+        out.append(u)
+    return out
+
+
+def interpret(image_data_url: str, note: str, model: str = None, api_key: str = None,
+              timeout: float = 120.0) -> dict:
+    """Ask a vision-language model (OpenAI chat completions) for motion units."""
+    api_key = api_key or os.environ.get("OPENAI_API_KEY")
+    if not api_key:
+        raise RuntimeError("No language model available: set OPENAI_API_KEY on the machine running "
+                           "the editor (python -m inbetween.app). The word-list reading still works.")
+    model = model or os.environ.get("NOTATION_MODEL", "o3")
+    body = {
+        "model": model,
+        "response_format": {"type": "json_object"},
+        "messages": [{"role": "user", "content": [
+            {"type": "text", "text": PROMPT + f"\nAnimator's note: {note!r}"},
+            {"type": "image_url", "image_url": {"url": image_data_url}},
+        ]}],
+    }
+    req = urllib.request.Request("https://api.openai.com/v1/chat/completions", data=json.dumps(body).encode(),
+                                 headers={"Content-Type": "application/json",
+                                          "Authorization": f"Bearer {api_key}"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        resp = json.load(r)
+    text = resp["choices"][0]["message"]["content"]
+    units = validate_units(json.loads(text))
+    if not units:
+        raise RuntimeError("The language model's answer had no usable motion units.")
+    return {"units": units, "model": model}

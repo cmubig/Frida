@@ -143,3 +143,7 @@ textarea.notes { width: 100%; box-sizing: border-box; font: inherit; font-size: 
 .planitem span { flex: 1 1 100%; }
 .planitem.approved span { color: #2a8a3a; }
 .planitem.rejected span { color: #999; text-decoration: line-through; }
+.conf { font-style: normal; font-size: 11px; padding: 0 4px; border-radius: 3px; margin-left: 4px; }
+.conf.high { background: rgba(42,138,58,.18); }
+.conf.medium { background: rgba(220,160,20,.22); }
+.conf.low { background: rgba(210,60,40,.2); }

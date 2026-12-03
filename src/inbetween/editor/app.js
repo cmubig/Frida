@@ -935,27 +935,110 @@ function layerFor(a, b, mark) {
   while (queue.length) { const id = queue.pop(); for (const s of cand) if (!out.has(s.id) && hit(boxes.get(id), boxes.get(s.id))) { out.add(s.id); queue.push(s.id); } }
   return { ids: [...out], how: "the object the arrow starts on" };
 }
+// Motion units, in the format of Notational Animating (Shi et al., CHI 2026): Source (what
+// moves), Path (how), Target (always the next keyframe here), a 30x30 grid box, secondary
+// notations, a summary, confidence and ambiguity. The word list and a language model
+// (/api/interpret, inbetween/notation.py) both produce units; unitsToPlan turns either into
+// the approve list.
+const GRID = 30;
+function marksHere(a, b) { return S.ui.marks.filter((m) => m.span === `${a}-${b}`).map((m, i) => ({ ...m, id: `M${i + 1}`, ...classifyMark(m) })); }
+function gridBox(ids, k) {
+  const cs = k.strokes.filter((s) => ids.includes(s.id)).map(center);
+  const g = (v) => Math.min(GRID - 1, Math.max(0, Math.floor(v * GRID)));
+  return [g(Math.min(...cs.map((c) => c[0]))), g(Math.min(...cs.map((c) => c[1]))), g(Math.max(...cs.map((c) => c[0]))), g(Math.max(...cs.map((c) => c[1])))];
+}
+function readUnits(a, b) { // the editor's own reading: marks by shape, the note by a word list
+  const marks = marksHere(a, b), paths = marks.filter((m) => m.kind === "path"), loops = marks.filter((m) => m.kind === "loop");
+  const main = paths.length ? paths.reduce((x, y) => (cumLen(y.pts).pop() > cumLen(x.pts).pop() ? y : x)) : null;
+  const note = readNote(S.ui.notes || ""), units = [];
+  const unit = (motion, extra) => units.push({ id: `u${units.length + 1}`, motion, mark: null, turns: null, preset: null,
+    target: { description: `as in keyframe ${b + 1}` }, secondary: { text: [], numbers: [] }, temporal_order: 1, ambiguous: [], ...extra });
+  if (main) unit("travel", { mark: main.id, path: { description: `along ${main.id}` }, confidence: "high",
+    summary: `travels along ${main.id}${paths.length > 1 ? ` (the longest of ${paths.length} marks)` : ""}` });
+  for (const l of loops) unit("spin", { mark: l.id, turns: l.turns, path: { description: `loop ${l.id}` }, confidence: "high",
+    summary: `from loop ${l.id}` });
+  for (const it of note.items) {
+    if (it.kind === "spin" && loops.length) continue; // a drawn loop wins over a written spin
+    if (it.kind === "spin") unit("spin", { turns: it.turns, path: { description: "from the note" }, confidence: "medium",
+      secondary: { text: [it.why], numbers: [Math.abs(it.turns)] }, summary: `spin from the note: ${it.why}` });
+    if (it.kind === "timing") unit("timing", { preset: it.preset, path: { description: it.why }, confidence: "high",
+      secondary: { text: [it.why], numbers: [] }, summary: it.why });
+  }
+  const amb = note.unread.length ? [`not understood in the note: ${note.unread.map((w) => `"${w}"`).join(", ")}`] : [];
+  return { units, ambiguous: amb, source: "word list", main };
+}
+// Units -> the approve list. The object comes from the selection, else the unit's grid box,
+// else the strokes the travel mark starts on.
+function unitsToPlan(a, b, res) {
+  const marks = marksHere(a, b), byId = Object.fromEntries(marks.map((m) => [m.id, m]));
+  const ka = keyAt(a), kb = keyAt(b), both = (id) => inKey(ka, id) && inKey(kb, id);
+  const travel = res.units.find((u) => u.motion === "travel" && byId[u.mark]);
+  let layer = { ids: [...S.ui.sel].filter(both), how: "the selected strokes" };
+  const box = res.units.map((u) => u.source && u.source.roi_grid_box).find(Boolean);
+  if (!layer.ids.length && box && res.source !== "word list") {
+    const [x1, y1, x2, y2] = box, ids = ka.strokes.filter((s) => {
+      if (!both(s.id)) return false;
+      const [x, y] = center(s); return x >= x1 / GRID && x <= (x2 + 1) / GRID && y >= y1 / GRID && y <= (y2 + 1) / GRID;
+    }).map((s) => s.id);
+    if (ids.length) layer = { ids, how: "the model's source box" };
+  }
+  if (!layer.ids.length) layer = layerFor(a, b, travel ? byId[travel.mark] : marks[0]);
+  if (!layer.ids.length) return { a, b, ids: [], items: [], ambiguous: res.ambiguous, source: res.source,
+    error: "No layer: select the object's strokes, or start the arrow on the object (it must be in both keyframes)." };
+  const items = [];
+  for (const u of res.units) {
+    const base = { unit: u.id, confidence: u.confidence, ambiguous: u.ambiguous || [], why: u.summary || "", state: "proposed" };
+    if (u.motion === "travel" && byId[u.mark]) items.push({ kind: "path", points: byId[u.mark].pts, ...base,
+      why: `${u.summary || `along ${u.mark}`}; bent so it starts and ends on the object in keyframes ${a + 1} and ${b + 1}` });
+    if (u.motion === "spin" && u.turns) items.push({ kind: "spin", turns: u.turns, ...base });
+    if (u.motion === "timing" && SPACING_PRESETS.some((p) => p[0] === u.preset)) items.push({ kind: "timing", preset: u.preset, ...base });
+  }
+  const gb = gridBox(layer.ids, ka);
+  return { a, b, ids: layer.ids, how: layer.how, items, units: res.units, ambiguous: res.ambiguous, source: res.source, model: res.model,
+           layerBox: gb };
+}
 function planMotion() {
   const sp = spanHere(S.ui.frame);
   if (!sp) return toast("Markup plans the motion from this keyframe to the next. Add the next keyframe first (F6 / F7).");
-  const [a, b] = sp, marks = S.ui.marks.filter((m) => m.span === `${a}-${b}`).map((m) => ({ ...m, ...classifyMark(m) }));
-  const paths = marks.filter((m) => m.kind === "path"), loops = marks.filter((m) => m.kind === "loop");
-  const main = paths.length ? paths.reduce((x, y) => (cumLen(y.pts).pop() > cumLen(x.pts).pop() ? y : x)) : null;
-  const layer = layerFor(a, b, main || loops[0]);
-  const note = readNote(S.ui.notes || ""), items = [];
-  if (!layer.ids.length) {
-    S.ui.plan = { a, b, ids: [], items: [], unread: note.unread, error: "No layer: select the object's strokes, or start the arrow on the object (it must be in both keyframes)." };
-    return renderAll();
+  const [a, b] = sp;
+  S.ui.plan = unitsToPlan(a, b, readUnits(a, b));
+  if (S.ui.plan.ids.length) S.ui.sel = new Set(S.ui.plan.ids);
+  renderAll();
+}
+// The request a language model sees: the frame with the marks numbered and a 30x30 grid.
+function notationImage() {
+  const d = cv.width / cv.clientWidth, W = 768, H = Math.round(W / aspect());
+  const off = document.createElement("canvas"); off.width = W; off.height = H;
+  const o = off.getContext("2d");
+  o.drawImage(cv, S.view.ox * d, S.view.oy * d, paperW() * d, paperH() * d, 0, 0, W, H);
+  o.strokeStyle = "rgba(0,0,0,.12)"; o.lineWidth = 1; o.fillStyle = "rgba(0,0,0,.55)"; o.font = "9px sans-serif";
+  for (let i = 0; i <= GRID; i++) {
+    const x = (i * W) / GRID, y = (i * H) / GRID;
+    o.beginPath(); o.moveTo(x, 0); o.lineTo(x, H); o.stroke(); o.beginPath(); o.moveTo(0, y); o.lineTo(W, y); o.stroke();
+    if (i < GRID && i % 5 === 0) { o.fillText(String(i), x + 2, 9); o.fillText(String(i), 2, y + 10); }
   }
-  if (main) items.push({ kind: "path", points: main.pts, why: `follows your ${paths.length > 1 ? "longest " : ""}arrow; bent so it starts and ends on the object in keyframes ${a + 1} and ${b + 1}` });
-  for (const l of loops) items.push({ kind: "spin", turns: l.turns, why: `your loop (${l.turns > 0 ? "clockwise" : "counterclockwise"})` });
-  for (const it of note.items) if (!(it.kind === "spin" && loops.length)) items.push(it); // a drawn loop wins over a written spin
-  items.forEach((it) => (it.state = "proposed"));
-  S.ui.plan = { a, b, ids: layer.ids, how: layer.how, items, unread: note.unread };
-  S.ui.sel = new Set(layer.ids);
+  return off.toDataURL("image/png");
+}
+async function askModel() {
+  const sp = spanHere(S.ui.frame);
+  if (!sp) return toast("Markup plans the motion from this keyframe to the next. Add the next keyframe first (F6 / F7).");
+  const [a, b] = sp, prevTool = S.ui.tool;
+  render(); // marks and their numbers are on the canvas while the Markup tool is active
+  let res;
+  try {
+    toast("Asking the language model…");
+    res = await api("/api/interpret", { image: notationImage(), note: S.ui.notes || "" });
+  } catch (e) { return toast(`${e.message || e}`); }
+  S.ui.tool = prevTool;
+  S.ui.plan = unitsToPlan(a, b, { units: res.units, ambiguous: res.units.flatMap((u) => u.ambiguous || []), source: "language model", model: res.model });
+  if (S.ui.plan.ids.length) S.ui.sel = new Set(S.ui.plan.ids);
   renderAll();
 }
 function planItemText(it) {
+  const conf = it.confidence ? ` <i class="conf ${it.confidence}">${it.confidence} confidence</i>` : "";
+  return planItemCore(it) + conf + (it.ambiguous && it.ambiguous.length ? `<br><i>Unsure: ${it.ambiguous.join("; ")}</i>` : "");
+}
+function planItemCore(it) {
   if (it.kind === "path") return "Travel path: " + it.why;
   if (it.kind === "spin") return `Spin ${Math.abs(it.turns)} turn${Math.abs(it.turns) > 1 ? "s" : ""} ${it.turns > 0 ? "clockwise" : "counterclockwise"}: ${it.why}`;
   if (it.kind === "timing") return `Timing: ${SPACING_PRESETS.find((p) => p[0] === it.preset)[1]} (${it.why})`;
@@ -999,12 +1082,12 @@ function markupProps() {
     <div class="pinfo">Draw on the frame: an arrow or curve for where the object travels, a loop for a spin.
       Select the object's strokes first, or start the arrow on it. Write how it moves:</div>
     <textarea class="notes" data-markup="notes" rows="3" placeholder="e.g. slow in, spin twice">${S.ui.notes || ""}</textarea>
-    <div><button class="pbtn" data-markup="plan">Plan motion</button><button class="pbtn" data-markup="clear">Clear markup</button></div></div>`;
+    <div><button class="pbtn" data-markup="plan">Plan motion</button><button class="pbtn" data-markup="ask">Ask a language model</button><button class="pbtn" data-markup="clear">Clear markup</button></div></div>`;
   if (P) {
     h += `<div class="psec"><h4>Proposed motion</h4>`;
     if (P.error) h += `<div class="pinfo warn">${P.error}</div>`;
     else {
-      h += `<div class="pinfo">Layer: <b>${P.ids.length}</b> stroke${P.ids.length > 1 ? "s" : ""} (${P.how}). Nothing else moves.</div>`;
+      h += `<div class="pinfo">Read by the ${P.source}${P.model ? ` (${P.model})` : ""}. Layer: <b>${P.ids.length}</b> stroke${P.ids.length > 1 ? "s" : ""} (${P.how}), grid box ${P.layerBox.join(", ")}. Target: keyframe ${P.b + 1} as drawn. Nothing else moves.</div>`;
       if (!P.items.length) h += `<div class="pinfo warn">No motion read yet: draw an arrow or a loop, or write a note.</div>`;
       P.items.forEach((it, i) => {
         h += `<div class="planitem ${it.state}"><span>${planItemText(it)}</span>` +
@@ -1012,7 +1095,7 @@ function markupProps() {
       });
       if (P.items.some((it) => it.state === "proposed")) h += `<button class="pbtn" data-markup="approveall">Approve all</button>`;
     }
-    if (P.unread && P.unread.length) h += `<div class="pinfo">Not understood in the note: ${P.unread.map((w) => `"${w}"`).join(", ")}</div>`;
+    if (P.ambiguous && P.ambiguous.length) h += `<div class="pinfo warn">Unsure: ${P.ambiguous.join("; ")}</div>`;
     h += `</div>`;
   }
   return h;
@@ -1022,6 +1105,7 @@ function bindMarkup(body) {
   if (ta) ta.addEventListener("input", () => { S.ui.notes = ta.value; });
   const on = (sel, fn) => { const el = body.querySelector(sel); if (el) el.addEventListener("click", fn); };
   on('[data-markup="plan"]', planMotion);
+  on('[data-markup="ask"]', askModel);
   on('[data-markup="clear"]', () => { S.ui.marks = []; S.ui.plan = null; renderAll(); });
   on('[data-markup="approveall"]', () => approveItems(S.ui.plan.items));
   body.querySelectorAll("[data-approve]").forEach((el) => el.addEventListener("click", () => approveItems([S.ui.plan.items[+el.dataset.approve]])));
@@ -1036,8 +1120,10 @@ function drawMarkup() {
     ctx.strokeStyle = color; ctx.lineWidth = w; ctx.setLineDash(dash || []);
     ctx.beginPath(); pts.forEach((pt, i) => { const [x, y] = toScreen(pt); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); ctx.stroke();
   };
+  let mi = 0;
   for (const m of S.ui.marks) if (m.span === span) {
     line(m.pts, "rgba(230,60,40,.85)", 2.5);
+    { const [x, y] = toScreen(m.pts[0]); ctx.fillStyle = "rgba(230,60,40,.95)"; ctx.font = "bold 12px system-ui, sans-serif"; ctx.fillText(`M${++mi}`, x - 22, y - 6); }
     const n = m.pts.length; if (n > 2) { // arrowhead at the end of the mark
       const [x1, y1] = toScreen(m.pts[n - 1]), [x0, y0] = toScreen(m.pts[Math.max(0, n - 4)]), ang = Math.atan2(y1 - y0, x1 - x0);
       ctx.setLineDash([]); ctx.beginPath();

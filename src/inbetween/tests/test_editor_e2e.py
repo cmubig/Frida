@@ -2,6 +2,7 @@
 in-betweens, pin an edit, rotate. Needs Playwright with Chromium; skipped
 otherwise. Run from src/:  python -m pytest -q inbetween/tests/test_editor_e2e.py"""
 
+import json
 import math
 import os
 import threading
@@ -1023,7 +1024,25 @@ def test_markup_plans_motion(server):
         assert sorted(plan["ids"]) == sorted(ids[:2])  # the object only, not the far stroke
         kinds = [(it["kind"], it.get("turns"), it.get("preset")) for it in plan["items"]]
         assert ("path", None, None) in kinds and ("spin", 1, None) in kinds and ("timing", None, "halves_b") in kinds
-        assert "wobble" in plan["unread"]
+        assert any("wobble" in x for x in plan["ambiguous"])
+        assert plan["source"] == "word list" and all(it["confidence"] for it in plan["items"])
+        # the same plan, read by a language model instead (answer mocked): its units name the
+        # marks M1/M2 and give the object's grid box; nothing is selected, so the box picks it
+        units = {"model": "test-model", "units": [
+            {"id": "u1", "motion": "travel", "mark": "M1", "confidence": "high", "ambiguous": [],
+             "source": {"description": "the object", "roi_grid_box": [5, 16, 8, 20]}, "summary": "arcs over"},
+            {"id": "u2", "motion": "spin", "turns": 1, "mark": "M2", "confidence": "medium", "ambiguous": []},
+            {"id": "u3", "motion": "timing", "preset": "halves_b", "confidence": "high",
+             "ambiguous": ["'wobble' is not a supported motion"]}]}
+        pg.route("**/api/interpret", lambda route: route.fulfill(status=200, content_type="application/json",
+                                                                 body=json.dumps(units)))
+        pg.evaluate("S.ui.sel.clear()")
+        pg.click('[data-markup="ask"]')
+        pg.wait_for_function("S.ui.plan && S.ui.plan.source === 'language model'")
+        plan = pg.evaluate("S.ui.plan")
+        assert sorted(plan["ids"]) == sorted(ids[:2]) and plan["how"] == "the model's source box"
+        assert [it["kind"] for it in plan["items"]] == ["path", "spin", "timing"]
+        assert any("wobble" in x for x in plan["ambiguous"])
         pg.click('[data-markup="approveall"]')
         path = pg.evaluate("S.doc.paths[0]")
         assert path["spin"] == 1 and sorted(path["ids"]) == sorted(ids[:2]) and len(path["points"]) > 10

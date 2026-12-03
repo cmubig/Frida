@@ -57,8 +57,14 @@ shortcuts (press `?` in the editor for the full list).
   as a dashed path with a tick per frame; **Approve** writes each into the document
   (motion path, its `spin`, the spacing chart), **Reject** drops it. Words the note
   reader did not understand are listed. Marks and proposals are never painted or saved.
-  The note reader is a small word list (`readNote` in `editor/app.js`); a language
-  model can replace it with the same output.
+  Both readings produce **motion units** in the format of Notational Animating (Shi et
+  al., CHI 2026): Source, Path, Target (here always the next keyframe as drawn), a 30x30
+  grid box, a summary, a confidence and what was unclear. **Plan motion** reads marks by
+  shape and the note by a word list; **Ask a language model** sends the frame (marks
+  numbered M1, M2, ..., grid drawn on) and the note to a vision-language model
+  (`notation.py`, OpenAI chat completions; needs `OPENAI_API_KEY` on the machine running
+  the editor, model `NOTATION_MODEL`, default `o3`). Its units name the marks; motion it
+  can't express with travel / spin / timing is reported, not forced.
 - **Spacing chart**, as animators draw beside a drawing: Properties shows the
   span from one key to the next as a vertical bar with a tick per in-between.
   Drag a tick to place that frame; ticks snap to halves and thirds of their
