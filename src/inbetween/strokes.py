@@ -118,6 +118,7 @@ class MotionPath:
     span: Tuple[int, int]
     ids: List[str]
     points: List[List[float]]
+    spin: int = 0  # extra whole turns about the group's centre over the span; + = clockwise on screen
 
 
 @dataclass
@@ -200,13 +201,14 @@ def _motion_path(p: dict, name: str) -> MotionPath:
         a, b = (int(x) for x in str(p["span"]).split("-"))
         points = [[float(x), float(y)] for x, y in p["points"]]
         ids = [str(i) for i in p["ids"]]
+        spin = int(p.get("spin", 0))
     except (KeyError, ValueError, TypeError) as e:
         raise ValueError(f"{name}: bad motion path {p.get('span')!r}: {e}") from None
     if not a < b:
         raise ValueError(f"{name}: motion path {a}-{b} must go forward in time")
     if len(points) < 2:
         raise ValueError(f"{name}: motion path {a}-{b} needs at least 2 points")
-    return MotionPath(span=(a, b), ids=ids, points=points)
+    return MotionPath(span=(a, b), ids=ids, points=points, spin=spin)
 
 
 def frames_to_dict(frames: List[Frame], meta: Optional[dict] = None) -> dict:

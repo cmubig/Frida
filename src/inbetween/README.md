@@ -46,6 +46,19 @@ shortcuts (press `?` in the editor for the full list).
   Linear). **Ease** is set per span in Properties; **F5 / Shift+F5** add or
   remove frames to change timing, as in Animate. A keyframe inserted inside a
   span (F6 / F7) splits it, and both halves keep its ease.
+- **Markup (K)**: mark up a layer the way you would on paper, then approve the plan.
+  Draw an arrow or curve for where the object travels and a loop for a spin (its
+  direction is read from how you drew it); write a note such as "slow in",
+  "slow in and out" or "spin twice counterclockwise". The object is the selected
+  strokes, or else the strokes the arrow starts on (and strokes touching them);
+  nothing else moves. The next keyframe is the implicit input: the path is bent so
+  its ends land on the object in both keys, and spins are whole turns, so both keys
+  stay exact. **Plan motion** lists proposed items (travel path, spin, timing), shown
+  as a dashed path with a tick per frame; **Approve** writes each into the document
+  (motion path, its `spin`, the spacing chart), **Reject** drops it. Words the note
+  reader did not understand are listed. Marks and proposals are never painted or saved.
+  The note reader is a small word list (`readNote` in `editor/app.js`); a language
+  model can replace it with the same output.
 - **Spacing chart**, as animators draw beside a drawing: Properties shows the
   span from one key to the next as a vertical bar with a tick per in-between.
   Drag a tick to place that frame; ticks snap to halves and thirds of their
@@ -211,6 +224,10 @@ keys, `id` and `order` don't. Paths are never painted. The frames file that
 along it sits (0 = earlier key, 1 = later key), rising, e.g. `"0-4": [0.5,
 0.75, 0.875]` (halves into frame 4). The chart is read as the ease through
 those points, linear between them, so it still applies if frames are added.
+
+A motion path may carry `"spin": n`: n extra whole turns of its group about the
+group's centre over the span (+ clockwise on screen), on top of the path; whole turns
+keep both keys exact.
 
 `trims` (version 3) make strokes draw on (`draw_on`: the stroke is only in the
 later key of `span`) or draw off (`draw_off`: only in the earlier key) over the

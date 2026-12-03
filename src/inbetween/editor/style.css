@@ -137,3 +137,9 @@ select, input[type=number], input[type=text] { background: #1f1f1f; color: var(-
 .chart .klab { fill: var(--text); }
 .chart .tlab.cur { fill: #c440d6; font-weight: 600; }
 .chart .snap { fill: #c440d6; font-weight: 700; font-size: 12px; }
+/* markup tool */
+textarea.notes { width: 100%; box-sizing: border-box; font: inherit; font-size: 12px; margin: 4px 0; resize: vertical; }
+.planitem { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding: 4px 0; border-top: 1px solid rgba(128,128,128,.25); font-size: 12px; }
+.planitem span { flex: 1 1 100%; }
+.planitem.approved span { color: #2a8a3a; }
+.planitem.rejected span { color: #999; text-decoration: line-through; }

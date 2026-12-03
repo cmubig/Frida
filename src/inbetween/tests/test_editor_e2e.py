@@ -973,3 +973,69 @@ def test_spacing_chart(server):
         assert pg.evaluate("spacingEase(S.doc.timing['0-9'])(0.5)") == pytest.approx(pg.evaluate(f"spacingEase({chart})(0.5)"), abs=0.01)  # resampled curve
         assert errors == []
         browser.close()
+
+
+def test_markup_plans_motion(server):
+    """Markup tool: an arrow started on an object picks that object (not the rest), a loop
+    reads as a spin, a note sets the timing; Plan motion proposes, Approve writes the motion
+    path, spin and spacing chart, and the in-betweens spin the object back to key B exactly."""
+    with playwright.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch()
+        except Exception as e:
+            pytest.skip(f"no Chromium: {e}")
+        pg = browser.new_page(viewport={"width": 1440, "height": 900})
+        errors = []
+        pg.on("pageerror", lambda e: errors.append(str(e)))
+        pg.goto(server)
+        pg.wait_for_function("S.cfg && S.doc")
+        st = pg.locator("#canvas").bounding_box()
+
+        def scr(px, py):
+            v = pg.evaluate("[S.view.ox, S.view.oy, S.view.scale, S.cfg.canvas_width_m/S.cfg.canvas_height_m]")
+            return st["x"] + v[0] + px * v[2] * v[3], st["y"] + v[1] + py * v[2]
+
+        def drag(pts, wait=True):
+            pg.mouse.move(*scr(*pts[0]))
+            pg.mouse.down()
+            for q in pts[1:]:
+                pg.mouse.move(*scr(*q), steps=2)
+            pg.mouse.up()
+            if wait:
+                pg.wait_for_function("!pendingFit", timeout=30000)
+
+        pg.keyboard.press("b")
+        drag([(0.2 + 0.006 * i, 0.6) for i in range(9)])          # the object: two short strokes
+        drag([(0.2 + 0.006 * i, 0.63) for i in range(9)])
+        drag([(0.6 + 0.02 * i, 0.15) for i in range(11)])          # something else on the frame
+        ids = pg.evaluate("S.doc.keys[0].strokes.map(s => s.id)")
+        pg.evaluate("goto(8)")
+        pg.keyboard.press("F6")
+        pg.evaluate("pushUndo(); for (const s of keyAt(8).strokes.slice(0, 2)) s.xt += 0.4; changed(); renderAll();")
+        pg.evaluate("goto(0); S.ui.sel.clear(); renderAll()")
+        pg.keyboard.press("k")
+        # arrow from the object, arcing up and over; a loop drawn clockwise on screen
+        drag([(0.225 + 0.4 * i / 20, 0.6 - 0.35 * (1 - (2 * i / 20 - 1) ** 2)) for i in range(21)], wait=False)
+        drag([(0.45 + 0.05 * math.cos(2 * math.pi * i / 24), 0.5 + 0.08 * math.sin(2 * math.pi * i / 24)) for i in range(25)], wait=False)
+        pg.fill('[data-markup="notes"]', "slow in please, and wobble")
+        pg.click('[data-markup="plan"]')
+        plan = pg.evaluate("S.ui.plan")
+        assert sorted(plan["ids"]) == sorted(ids[:2])  # the object only, not the far stroke
+        kinds = [(it["kind"], it.get("turns"), it.get("preset")) for it in plan["items"]]
+        assert ("path", None, None) in kinds and ("spin", 1, None) in kinds and ("timing", None, "halves_b") in kinds
+        assert "wobble" in plan["unread"]
+        pg.click('[data-markup="approveall"]')
+        path = pg.evaluate("S.doc.paths[0]")
+        assert path["spin"] == 1 and sorted(path["ids"]) == sorted(ids[:2]) and len(path["points"]) > 10
+        assert pg.evaluate("S.doc.timing['0-8']") == pytest.approx([1 - 0.5 ** i for i in range(1, 8)], abs=1e-4)
+        pg.keyboard.press("Control+Enter")
+        pg.wait_for_function("!S.ui.busy && Object.keys(S.gen.frames).length === 7", timeout=240000)
+        # halfway through the span (by the chart) the object has turned about half a turn
+        a0 = pg.evaluate(f"S.doc.keys[0].strokes.find(s => s.id === '{ids[0]}').a")
+        mid = pg.evaluate(f"S.gen.frames[1].strokes.find(s => s.id === '{ids[0]}').a")  # frame 1: u = 0.5
+        turned = (a0 - mid) % (2 * math.pi)  # clockwise on screen lowers FRIDA's angle
+        assert turned == pytest.approx(math.pi, abs=0.35)
+        far = pg.evaluate(f"[S.doc.keys[0].strokes.find(s => s.id === '{ids[2]}').xt, S.gen.frames[4].strokes.find(s => s.id === '{ids[2]}').xt]")
+        assert far[0] == pytest.approx(far[1], abs=1e-6)  # the rest of the frame did not move
+        assert errors == []
+        browser.close()

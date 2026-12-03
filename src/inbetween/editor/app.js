@@ -285,6 +285,7 @@ function render() {
     ctx.restore();
   }
   drawBez();
+  drawMarkup();
   // live brush
   if (drag && drag.kind === "brush") drawLive(drag.pts);
   if (drag && drag.kind === "mpath") {
@@ -873,6 +874,199 @@ function hitGhost(x, y) {
   return p ? hitStroke(x, y, p.strokes) : null;
 }
 
+// ------------------------------------------------------------- markup ---
+// Markup tool (K): the animator marks up a layer the way they would on paper: an arrow or
+// curve for where it travels, a loop for a spin, and a written note ("slow in", "spin twice").
+// The next keyframe is the implicit input: the path is bent so its ends land on the layer in
+// both keys, and spins are whole turns, so both keys stay exactly as drawn. "Plan motion"
+// turns the marks into a list of proposed motion items; each is approved or rejected, and only
+// approved items are written into the document (motion path, spin, spacing chart). Marks and
+// proposals are never painted and never saved.
+// The note reader is a small word list for now; a language model can replace readNote() later
+// with the same output (a list of items).
+S.ui.marks = []; S.ui.notes = ""; S.ui.plan = null;
+function turning(pts) { // total signed turn of a polyline in screen space (+ = clockwise)
+  const P = pts.map(toScreen); let tot = 0, prev = null;
+  for (let i = 1; i < P.length; i++) {
+    const dx = P[i][0] - P[i - 1][0], dy = P[i][1] - P[i - 1][1];
+    if (Math.hypot(dx, dy) < 2) continue;
+    const ang = Math.atan2(dy, dx);
+    if (prev !== null) { let d = ang - prev; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI; tot += d; }
+    prev = ang;
+  }
+  return tot;
+}
+function classifyMark(m) {
+  const t = turning(m.pts);
+  if (Math.abs(t) > 1.6 * Math.PI) return { kind: "loop", turns: Math.sign(t) * Math.max(1, Math.round(Math.abs(t) / (2 * Math.PI))) };
+  return { kind: "path" };
+}
+const NUMS = { once: 1, one: 1, twice: 2, two: 2, thrice: 3, three: 3, four: 4 };
+function readNote(text) { // words -> items; unknown words reported back
+  const t = ` ${text.toLowerCase().replace(/[^a-z0-9.\s-]/g, " ")} `, items = [], used = [];
+  const has = (re) => { const m = t.match(re); if (m) used.push(m[0].trim()); return !!m; };
+  if (has(/\b(slow in and (slow )?out|ease in and out|ease in-out|ease in out|slow in-out|easy ease)\b/)) items.push({ kind: "timing", preset: "halves_ab", why: "slow out of the first key and into the next" });
+  else if (has(/\b(slow in|ease in|slows? down|decelerat\w*|settles?)\b/)) items.push({ kind: "timing", preset: "halves_b", why: "slows into the next key" });
+  else if (has(/\b(slow out|ease out|speeds? up|accelerat\w*|starts? slow)\b/)) items.push({ kind: "timing", preset: "halves_a", why: "starts slow, speeds up" });
+  else if (has(/\b(even|constant|steady|linear|mechanical)\b/)) items.push({ kind: "timing", preset: "even", why: "even spacing" });
+  const sp = t.match(/\b(spin|spins|spinning|rotate|rotates|turn|turns|roll|rolls|rolling)\b(?:[^.]*?\b(once|twice|thrice|one|two|three|four|\d+)\s*(?:x|times|turns?)?\b)?/);
+  if (sp) {
+    used.push(sp[0].trim());
+    let n = sp[2] ? (NUMS[sp[2]] || parseInt(sp[2], 10) || 1) : 1;
+    const ccw = /\b(counter|anti)[- ]?clockwise|\bccw\b|\bleft\b/.test(t);
+    items.push({ kind: "spin", turns: ccw ? -n : n, why: `"${sp[0].trim()}"${ccw ? ", counterclockwise" : ""}` });
+  }
+  const rest = text.split(/[\s,.;]+/).filter((w) => w && !used.join(" ").includes(w.toLowerCase()));
+  return { items, unread: rest };
+}
+// The layer: selected strokes in both keys, else the object the first arrow starts on
+// (strokes near its start, grown through strokes that overlap them).
+function layerFor(a, b, mark) {
+  const ka = keyAt(a), kb = keyAt(b), both = (id) => inKey(ka, id) && inKey(kb, id);
+  let ids = [...S.ui.sel].filter(both);
+  if (ids.length || !mark) return { ids, how: "the selected strokes" };
+  const [sx, sy] = toScreen(mark.pts[0]);
+  const near = (s) => distToPath(sx, sy, strokeScreenPath(s)) < 24;
+  const pad = 0.025 * paperH(); // strokes this close count as one object (painted blobs have gaps)
+  const box = (s) => { const P = strokeScreenPath(s); return [Math.min(...P.map((p) => p[0])) - pad, Math.min(...P.map((p) => p[1])) - pad, Math.max(...P.map((p) => p[0])) + pad, Math.max(...P.map((p) => p[1])) + pad]; };
+  const cand = ka.strokes.filter((s) => both(s.id)), boxes = new Map(cand.map((s) => [s.id, box(s)]));
+  const hit = (u, v) => u[0] <= v[2] && v[0] <= u[2] && u[1] <= v[3] && v[1] <= u[3];
+  const seed = cand.filter(near).map((s) => s.id), out = new Set(seed), queue = [...seed];
+  while (queue.length) { const id = queue.pop(); for (const s of cand) if (!out.has(s.id) && hit(boxes.get(id), boxes.get(s.id))) { out.add(s.id); queue.push(s.id); } }
+  return { ids: [...out], how: "the object the arrow starts on" };
+}
+function planMotion() {
+  const sp = spanHere(S.ui.frame);
+  if (!sp) return toast("Markup plans the motion from this keyframe to the next. Add the next keyframe first (F6 / F7).");
+  const [a, b] = sp, marks = S.ui.marks.filter((m) => m.span === `${a}-${b}`).map((m) => ({ ...m, ...classifyMark(m) }));
+  const paths = marks.filter((m) => m.kind === "path"), loops = marks.filter((m) => m.kind === "loop");
+  const main = paths.length ? paths.reduce((x, y) => (cumLen(y.pts).pop() > cumLen(x.pts).pop() ? y : x)) : null;
+  const layer = layerFor(a, b, main || loops[0]);
+  const note = readNote(S.ui.notes || ""), items = [];
+  if (!layer.ids.length) {
+    S.ui.plan = { a, b, ids: [], items: [], unread: note.unread, error: "No layer: select the object's strokes, or start the arrow on the object (it must be in both keyframes)." };
+    return renderAll();
+  }
+  if (main) items.push({ kind: "path", points: main.pts, why: `follows your ${paths.length > 1 ? "longest " : ""}arrow; bent so it starts and ends on the object in keyframes ${a + 1} and ${b + 1}` });
+  for (const l of loops) items.push({ kind: "spin", turns: l.turns, why: `your loop (${l.turns > 0 ? "clockwise" : "counterclockwise"})` });
+  for (const it of note.items) if (!(it.kind === "spin" && loops.length)) items.push(it); // a drawn loop wins over a written spin
+  items.forEach((it) => (it.state = "proposed"));
+  S.ui.plan = { a, b, ids: layer.ids, how: layer.how, items, unread: note.unread };
+  S.ui.sel = new Set(layer.ids);
+  renderAll();
+}
+function planItemText(it) {
+  if (it.kind === "path") return "Travel path: " + it.why;
+  if (it.kind === "spin") return `Spin ${Math.abs(it.turns)} turn${Math.abs(it.turns) > 1 ? "s" : ""} ${it.turns > 0 ? "clockwise" : "counterclockwise"}: ${it.why}`;
+  if (it.kind === "timing") return `Timing: ${SPACING_PRESETS.find((p) => p[0] === it.preset)[1]} (${it.why})`;
+  return it.kind;
+}
+function approveItems(list) {
+  const P = S.ui.plan; if (!P) return;
+  const todo = list.filter((it) => it.state === "proposed");
+  if (!todo.length) return;
+  pushUndo();
+  const span = `${P.a}-${P.b}`, ka = keyAt(P.a), kb = keyAt(P.b);
+  const pick = (k) => k.strokes.filter((s) => P.ids.includes(s.id));
+  const own = () => S.doc.paths.find((p) => p.span === span && P.ids.every((id) => p.ids.includes(id)) && p.ids.length === P.ids.length);
+  const ensurePath = () => {
+    let p = own();
+    if (!p) {
+      for (const q of S.doc.paths) if (q.span === span) q.ids = q.ids.filter((id) => !P.ids.includes(id));
+      S.doc.paths = S.doc.paths.filter((q) => q.ids.length);
+      const A = groupAnchor(pick(ka)), B = groupAnchor(pick(kb)); // straight until an arrow is approved
+      p = { span, ids: [...P.ids], points: [A, B].map((q) => [+q[0].toFixed(5), +q[1].toFixed(5)]) };
+      S.doc.paths.push(p);
+    }
+    return p;
+  };
+  for (const it of todo) {
+    if (it.kind === "path") ensurePath().points = it.points.map((q) => [+q[0].toFixed(5), +q[1].toFixed(5)]);
+    if (it.kind === "spin") ensurePath().spin = it.turns;
+    if (it.kind === "timing") {
+      const n = P.b - P.a, fn = SPACING_PRESETS.find((q) => q[0] === it.preset)[2];
+      if (it.preset === "even") delete S.doc.timing[span];
+      else { const us = []; for (let i = 1; i < n; i++) us.push(fn(n, i)); setSpacing(P.a, P.b, us); }
+    }
+    it.state = "approved";
+  }
+  changed(); renderAll();
+  toast(`Approved ${todo.length} item${todo.length > 1 ? "s" : ""}. Create In-betweens (Ctrl+Enter) to see the motion.`);
+}
+function markupProps() {
+  const P = S.ui.plan, sp = spanHere(S.ui.frame);
+  let h = `<div class="psec"><h4>Markup${sp ? ` ${sp[0] + 1} → ${sp[1] + 1}` : ""}</h4>
+    <div class="pinfo">Draw on the frame: an arrow or curve for where the object travels, a loop for a spin.
+      Select the object's strokes first, or start the arrow on it. Write how it moves:</div>
+    <textarea class="notes" data-markup="notes" rows="3" placeholder="e.g. slow in, spin twice">${S.ui.notes || ""}</textarea>
+    <div><button class="pbtn" data-markup="plan">Plan motion</button><button class="pbtn" data-markup="clear">Clear markup</button></div></div>`;
+  if (P) {
+    h += `<div class="psec"><h4>Proposed motion</h4>`;
+    if (P.error) h += `<div class="pinfo warn">${P.error}</div>`;
+    else {
+      h += `<div class="pinfo">Layer: <b>${P.ids.length}</b> stroke${P.ids.length > 1 ? "s" : ""} (${P.how}). Nothing else moves.</div>`;
+      if (!P.items.length) h += `<div class="pinfo warn">No motion read yet: draw an arrow or a loop, or write a note.</div>`;
+      P.items.forEach((it, i) => {
+        h += `<div class="planitem ${it.state}"><span>${planItemText(it)}</span>` +
+          (it.state === "proposed" ? `<button class="pbtn" data-approve="${i}">Approve</button><button class="pbtn" data-reject="${i}">Reject</button>` : `<b>${it.state}</b>`) + `</div>`;
+      });
+      if (P.items.some((it) => it.state === "proposed")) h += `<button class="pbtn" data-markup="approveall">Approve all</button>`;
+    }
+    if (P.unread && P.unread.length) h += `<div class="pinfo">Not understood in the note: ${P.unread.map((w) => `"${w}"`).join(", ")}</div>`;
+    h += `</div>`;
+  }
+  return h;
+}
+function bindMarkup(body) {
+  const ta = body.querySelector('[data-markup="notes"]');
+  if (ta) ta.addEventListener("input", () => { S.ui.notes = ta.value; });
+  const on = (sel, fn) => { const el = body.querySelector(sel); if (el) el.addEventListener("click", fn); };
+  on('[data-markup="plan"]', planMotion);
+  on('[data-markup="clear"]', () => { S.ui.marks = []; S.ui.plan = null; renderAll(); });
+  on('[data-markup="approveall"]', () => approveItems(S.ui.plan.items));
+  body.querySelectorAll("[data-approve]").forEach((el) => el.addEventListener("click", () => approveItems([S.ui.plan.items[+el.dataset.approve]])));
+  body.querySelectorAll("[data-reject]").forEach((el) => el.addEventListener("click", () => { S.ui.plan.items[+el.dataset.reject].state = "rejected"; renderAll(); }));
+}
+function drawMarkup() {
+  const sp = spanHere(S.ui.frame), span = sp ? `${sp[0]}-${sp[1]}` : null;
+  const show = S.ui.tool === "markup" || (S.ui.plan && S.ui.plan.items.some((it) => it.state === "proposed"));
+  if (!show) return;
+  ctx.save(); ctx.lineCap = "round"; ctx.lineJoin = "round";
+  const line = (pts, color, w, dash) => {
+    ctx.strokeStyle = color; ctx.lineWidth = w; ctx.setLineDash(dash || []);
+    ctx.beginPath(); pts.forEach((pt, i) => { const [x, y] = toScreen(pt); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); ctx.stroke();
+  };
+  for (const m of S.ui.marks) if (m.span === span) {
+    line(m.pts, "rgba(230,60,40,.85)", 2.5);
+    const n = m.pts.length; if (n > 2) { // arrowhead at the end of the mark
+      const [x1, y1] = toScreen(m.pts[n - 1]), [x0, y0] = toScreen(m.pts[Math.max(0, n - 4)]), ang = Math.atan2(y1 - y0, x1 - x0);
+      ctx.setLineDash([]); ctx.beginPath();
+      ctx.moveTo(x1 - 10 * Math.cos(ang - 0.45), y1 - 10 * Math.sin(ang - 0.45)); ctx.lineTo(x1, y1);
+      ctx.lineTo(x1 - 10 * Math.cos(ang + 0.45), y1 - 10 * Math.sin(ang + 0.45)); ctx.stroke();
+    }
+  }
+  if (drag && drag.kind === "mark") line(drag.pts, "rgba(230,60,40,.85)", 2.5);
+  const P = S.ui.plan; // the proposed path, bent to the keys, with a tick per frame
+  if (P && P.ids.length && span === `${P.a}-${P.b}`) {
+    const it = P.items.find((x) => x.kind === "path" && x.state === "proposed");
+    if (it) {
+      const pick = (k) => k.strokes.filter((s) => P.ids.includes(s.id));
+      const q = fitPath(it.points, groupAnchor(pick(keyAt(P.a))), groupAnchor(pick(keyAt(P.b))));
+      if (q) {
+        line(q, "rgba(30,120,230,.9)", 2, [6, 4]);
+        const tim = P.items.find((x) => x.kind === "timing" && x.state !== "rejected");
+        const n = P.b - P.a, fn = tim ? SPACING_PRESETS.find((z) => z[0] === tim.preset)[2] : null;
+        ctx.setLineDash([]); ctx.fillStyle = "#fff"; ctx.strokeStyle = "rgba(30,120,230,.9)";
+        for (let g = 0; g <= n; g++) {
+          const u = g === 0 ? 0 : g === n ? 1 : fn ? fn(n, g) : easedT(P.a, P.b, P.a + g);
+          const [x, y] = toScreen(pointAt(q, u)); ctx.beginPath(); ctx.arc(x, y, 3, 0, 7); ctx.fill(); ctx.stroke();
+        }
+      }
+    }
+  }
+  ctx.restore();
+}
+
 // ----------------------------------------------------------- pointer ---
 let drag = null, pendingFit = null;
 function tool() { return S.ui.spaceHand ? "hand" : S.ui.tool; }
@@ -904,6 +1098,11 @@ cv.addEventListener("pointerdown", (e) => {
   }
 
   if (t === "link") { linkClick(x, y); return; }
+  if (t === "markup") {
+    const sp = spanHere(S.ui.frame);
+    if (!sp) { toast("Markup plans the motion from this keyframe to the next. Add the next keyframe first (F6 / F7)."); return; }
+    drag = { kind: "mark", pts: [toProp(x, y)], span: `${sp[0]}-${sp[1]}` }; render(); return;
+  }
   if (t === "motion") { // select strokes (click, Shift adds), then drag the path they travel
     const hit = hitStroke(x, y, c.strokes);
     if (!S.ui.sel.size || e.shiftKey) {
@@ -980,6 +1179,11 @@ cv.addEventListener("pointermove", (e) => {
     S.ui.suggest = S.ui.linkTarget ? null : (S.ui.onion && cand.length ? nearestGhost(drag.pts, cand) : null);
     render(); return;
   }
+  if (drag.kind === "mark") {
+    const last = toScreen(drag.pts[drag.pts.length - 1]);
+    if (Math.hypot(x - last[0], y - last[1]) > 2) { drag.pts.push(toProp(x, y)); render(); }
+    return;
+  }
   if (drag.kind === "mpath") {
     const last = toScreen(drag.pts[drag.pts.length - 1]);
     if (Math.hypot(x - last[0], y - last[1]) > 2) { drag.pts.push(toProp(x, y)); render(); }
@@ -1030,6 +1234,7 @@ cv.addEventListener("pointerup", async (e) => {
   const d = drag; drag = null;
   if (!d) return;
   if (d.kind === "brush") await finishBrush(d.pts);
+  if (d.kind === "mark" && d.pts.length >= 3) { S.ui.marks.push({ span: d.span, pts: d.pts }); S.ui.plan = null; }
   if (d.kind === "spacing" && d.moved) { changed(); toast("Spacing changed. Create In-betweens (Ctrl+Enter) to apply it."); }
   if (d.kind === "mpath") {
     if (d.pts.length >= 4) commitPath(d.pts); // points are >2 px apart, so this is a drag, not a click
@@ -1678,7 +1883,7 @@ function showContext(x, y, items) {
 }
 
 // ------------------------------------------------------------ keyboard ---
-const TOOLKEYS = { v: "selection", a: "subselection", b: "brush", n: "pen", q: "bezsel", m: "motion", l: "link", h: "hand", z: "zoom" };
+const TOOLKEYS = { v: "selection", a: "subselection", b: "brush", n: "pen", q: "bezsel", m: "motion", k: "markup", l: "link", h: "hand", z: "zoom" };
 document.addEventListener("keydown", (e) => {
   if (e.target.closest("input, select, textarea")) return;
   const k = e.key, mod = e.ctrlKey || e.metaKey;
@@ -1749,8 +1954,10 @@ function renderProps() {
     <button class="pbtn" data-act="delete">Delete</button></div>` + trimProps(sel.map((s) => s.id)) + motionProps(pathsAt(f).filter((p) => p.ids.some((id) => S.ui.sel.has(id))));
   else h = frameProps(c);
   if (S.ui.tool === "link" && sel.length) h = linkSummary(f) + h; // in Link mode the count comes first
+  if (S.ui.tool === "markup") h = markupProps() + h; // the plan comes first while marking up
   body.innerHTML = h;
   bindProps(sel[0], c);
+  bindMarkup(body);
   const op = body.querySelector('[data-ref="opacity"]');
   if (op) op.addEventListener("input", () => { S.ref.opacity = +op.value / 100; S.ref.visible = true; render(); $("tl-refop").value = op.value; $("tl-ref").classList.add("on"); });
   const off = body.querySelector('[data-ref="offset"]');
@@ -1902,6 +2109,7 @@ function updateModeHint() {
   else if (S.ui.tool === "pen") t = S.ui.bez ? "Pen · click = sharp point, drag = curve (Alt breaks the handles) · click first point to close · Enter finishes · Esc cancels" : "Pen · click to start a line (drag for a curve)";
   else if (S.ui.tool === "bezsel") t = S.ui.bez ? "Bezier Selection · click / drag points · click first point or Enter to select · Esc cancels" : "Bezier Selection · outline an area; every stroke it touches is selected (Shift adds)";
   else if (S.ui.tool === "subselection" && S.ui.sel.size) t = "Subselection · squares move corners · round handles set how wide each curve is";
+  else if (S.ui.tool === "markup") t = "Markup · draw an arrow (travel) or a loop (spin), write a note, then Plan motion";
   else if (S.ui.tool === "motion") t = S.ui.sel.size ? "Motion Path · drag the path the selected strokes travel" : "Motion Path · click the strokes to move";
   else if (c.mode === "key" && traceCandidates(f).length && S.ui.onion) t = "Keyframe · tracing over onion skin";
   else if (c.mode === "key") t = "Keyframe";

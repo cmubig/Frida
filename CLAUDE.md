@@ -42,6 +42,12 @@ Ours, `src/inbetween/` (see its README.md; run commands from `src/`):
   strokes pinned in the span (on every frame, so the anchor stays steady); the shift keeps the
   group on the paper (`xt`, `yt` in [0, 1] as `make_valid`). `editor/app.js` mirrors
   `fit_path` / `point_at` (the per-frame dots); the browser test checks they agree.
+- Markup tool (K, `editor/app.js` "markup" block): marks (arrow = travel path, loop = spin) +
+  a written note (`readNote`, a word list a language model can replace) -> proposed items, each
+  approved or rejected; approval writes a motion path (with optional `spin`, whole turns about
+  the group centre, applied in `motion_path.spin_group`) and the span's spacing chart.
+- `carry.py` / `carry_experiment.py`: EXPERIMENT, carry a painted layer's strokes through
+  generated in-betweens (layer registration + refinement) vs per-frame repainting; synthetic shot.
 - `trim.py`: draw on / off (version 3, `"trims"`): a stroke entering (leaving) a span is, on each
   in-between, a refitted FRIDA stroke for the first fraction u of its complete state (the key
   or a pin), u at eased t; ordered by-length fit loss (a chamfer loss lets pieces fold back),

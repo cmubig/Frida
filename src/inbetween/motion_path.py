@@ -134,6 +134,21 @@ def _span_name(mp: MotionPath) -> str:
     return f"keyframes {mp.span[0] + 1}–{mp.span[1] + 1}"  # timeline numbering, as the editor shows it
 
 
+def spin_group(group: List[Stroke], centre: Point, theta: float, r: Renderer) -> None:
+    """Rotate strokes rigidly by theta (radians, + = clockwise on screen) about centre (x, y
+    proportions), in place. Each stroke keeps its shape; its pose is refitted to the turned path."""
+    from .carry import fit_pose
+    cx, cy = centre
+    c = r.to_metric(torch.tensor([cy, cx]))
+    R = torch.tensor([[math.cos(theta), math.sin(theta)], [-math.sin(theta), math.cos(theta)]])  # (y, x), y down
+    for s in group:
+        with torch.no_grad():
+            yx = r.to_metric(r.path_canvas(stroke_tensors(s)))
+        moved = r.from_metric((yx - c) @ R.T + c)
+        n = fit_pose(r, s, moved)
+        s.xt, s.yt, s.a = n.xt, n.yt, n.a
+
+
 def apply_paths(seq: Sequence, frames: List[Frame], r: Renderer, te: Dict[int, float],
                 warnings: Optional[List[str]] = None) -> None:
     """Move each path's group along its path on the in-betweens of its span (in place)."""
@@ -179,5 +194,7 @@ def apply_paths(seq: Sequence, frames: List[Frame], r: Renderer, te: Dict[int, f
                 x, y = s.xt + d[0], s.yt + d[1]
                 s.xt, s.yt = min(max(x, 0.0), 1.0), min(max(y, 0.0), 1.0)  # as BrushStroke.make_valid
                 limited |= (s.xt, s.yt) != (x, y)
+            if mp.spin:  # whole extra turns about the group's centre, so both keys stay exact
+                spin_group(group, anchor(group, r), 2 * math.pi * mp.spin * t, r)
         if limited:
             warnings.append(f"Motion path {_span_name(mp)}: strokes were stopped at the edge of the paper.")
