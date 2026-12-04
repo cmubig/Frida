@@ -29,7 +29,7 @@ class Ed:
         self.errors = []
         self.pg.on("pageerror", lambda e: self.errors.append(str(e)))
         self.pg.goto(URL)
-        self.pg.wait_for_function("S.cfg && S.doc")
+        self.pg.wait_for_function("S.cfg && S.doc && typeof setView === 'function'"); pg.evaluate("setView('strokes')")  # draw robot strokes directly
         self.st = self.pg.locator("#canvas").bounding_box()
 
     def ev(self, js):

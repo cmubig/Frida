@@ -157,3 +157,7 @@ textarea.notes { width: 100%; box-sizing: border-box; font: inherit; font-size: 
 #markchips .chip button[data-chip-no]:hover { background: #f3d0cc; }
 #markchips .conf { color: #333; }
 .noteinput { position: absolute; z-index: 5; font: italic 15px 'Segoe Print', 'Comic Sans MS', cursive; color: #e63c28; background: rgba(255,255,255,.9); border: 1px dashed #e63c28; padding: 2px 6px; min-width: 160px; }
+/* Objects | Strokes view switch */
+.viewswitch { display: inline-flex; border: 1px solid #555; border-radius: 4px; overflow: hidden; }
+.viewswitch button { background: transparent; color: var(--dim); border: 0; padding: 2px 10px; font: inherit; cursor: pointer; }
+.viewswitch button.on { background: #1e78e6; color: #fff; }

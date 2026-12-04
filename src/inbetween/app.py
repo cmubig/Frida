@@ -54,6 +54,7 @@ class State:
         self.lock = threading.Lock()
         self.renderers = {}
         self.response = response
+        self.bound_cache = {}  # shapes.Bound by (shape, its strokes): binding is computed once
 
     def renderer(self, response=None, height=256) -> Renderer:
         key = (response or self.response, height)
@@ -165,6 +166,31 @@ def make_handler(state: State):
                 from .export_plans import plans_zip
                 frames = frames_from_dict(req["frames"])
                 return plans_zip(frames, state.frida_opt(), json.dumps(req["frames"], indent=1))
+            if self.path == "/api/shapes/convert":  # object view -> strokes attached to the shape
+                from .shapes import Shape, convert
+                shape = Shape.from_dict(req["shape"])
+                b = convert(state.renderer(), shape)
+                for i, st in enumerate(b.strokes):
+                    st.order = int(req.get("order", 0)) * 1000 + i
+                return {"strokes": [st.to_dict() for st in b.strokes]}
+            if self.path == "/api/shapes/frames":  # attached strokes placed on each frame
+                from .shapes import Shape, convert, strokes_at
+                r = state.renderer()
+                frames = {int(f): [] for f in req["frames"]}
+                for d in req["shapes"]:
+                    made = req.get("shape_strokes", {}).get(d["id"])
+                    if not made:
+                        continue
+                    shape = Shape.from_dict(d)
+                    key = json.dumps([d, made], sort_keys=True)
+                    b = state.bound_cache.get(key)
+                    if b is None:
+                        b = convert(r, shape, [Stroke.from_dict(x) for x in made])
+                        state.bound_cache = {key: b, **{k: v for k, v in list(state.bound_cache.items())[-30:]}}
+                    for f in frames:
+                        frames[f] += [st.to_dict() for st in strokes_at(r, b, f, offsets=req.get("offsets", {}),
+                                                                         timing=req.get("timing", {}))]
+                return {"frames": {str(f): v for f, v in frames.items()}}
             if self.path == "/api/interpret":  # markup -> motion units by a language model (notation.py)
                 from .notation import interpret
                 return interpret(req["image"], req.get("note", ""), req.get("model"))

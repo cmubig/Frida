@@ -49,6 +49,14 @@ Ours, `src/inbetween/` (see its README.md; run commands from `src/`):
   Both the word list and `notation.py` (`/api/interpret`, a vision-language model: Claude with
   ANTHROPIC_API_KEY, else OpenAI with OPENAI_API_KEY) produce motion units in Notational Animating's Source/Path/Target format;
   `unitsToPlan` turns either into the approve list.
+- Objects | Strokes views (`editor/objects.js`, `shapes.py`, `/api/shapes/convert`,
+  `/api/shapes/frames`): the animator animates shapes (fills, recorded lines; auto-keyed,
+  tweened with the span timing); "Convert to strokes" makes strokes at the shape's first key
+  (fill: hatch / contour / dabs; line: `fit_mark` pieces) ATTACHED to it (fill: mean value
+  coordinates; line: position along the line), placed per frame by a similarity fit
+  (pressure unchanged), same ids on every frame. Shrinking fills: "auto" shrinks hatch /
+  contour, drops dabs (tested: dropping leaves stripes in hatching). Stroke-view edits are
+  offsets applied on every frame. `shapes_demo.py` renders a squash + cloud demo.
 - `carry.py` / `carry_experiment.py`: EXPERIMENT, carry a painted layer's strokes through
   generated in-betweens (layer registration + refinement) vs per-frame repainting; synthetic shot.
 - `trim.py`: draw on / off (version 3, `"trims"`): a stroke entering (leaving) a span is, on each

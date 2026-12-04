@@ -47,6 +47,7 @@ function newDoc() {
   return {
     format: "frida-inbetween", version: 3, cache_dir: S.cfg.cache_dir,
     keys: [{ frame: 0, strokes: [] }], edits: [], timing: {}, paths: [], trims: [],
+    shapes: [], shape_strokes: {}, stroke_offsets: {},
     editor: { fps: 8, length: 24, next_id: 1, name: "Untitled" },
   };
 }
@@ -56,7 +57,8 @@ const prevKey = (f) => keys().filter((k) => k.frame < f).sort((a, b) => b.frame 
 const nextKey = (f) => keys().filter((k) => k.frame > f).sort((a, b) => a.frame - b.frame)[0] || null;
 const keyAtOrBefore = (f) => keyAt(f) || prevKey(f);
 const editAt = (f) => S.doc.edits.find((e) => e.frame === f) || null;
-const lastFrame = () => Math.max(S.doc.editor.length - 1, ...keys().map((k) => k.frame));
+const lastFrame = () => Math.max(S.doc.editor.length - 1, ...keys().map((k) => k.frame),
+  ...(S.doc.shapes || []).flatMap((sh) => Object.keys(sh.keys).map(Number)));
 const isBetween = (f) => !keyAt(f) && !!prevKey(f) && !!nextKey(f);
 function sortKeys() { keys().sort((a, b) => a.frame - b.frame); }
 function newId() { return "s" + S.doc.editor.next_id++; }
@@ -262,6 +264,7 @@ function render() {
   const pv = S.ui.preview && previewFor(c.strokes);
   if (pv) ctx.drawImage(pv, S.view.ox, S.view.oy, paperW(), paperH());
   else for (const s of c.strokes) drawStroke(s, links && links.unlinked.has(s.id) ? { color: WARN } : {});
+  if (typeof drawObjects === "function") { if (S.ui.view === "objects") drawObjects(f); else drawShapeStrokes(f); }
   if (S.ui.tool === "link" && links) drawLinks(links);
   if (c.mode === "held") { // dim held frames like a static frame in Animate
     ctx.fillStyle = "rgba(255,255,255,.35)"; ctx.fillRect(S.view.ox, S.view.oy, paperW(), paperH());
@@ -1215,6 +1218,7 @@ cv.addEventListener("pointerdown", (e) => {
   if (t === "zoom") { zoomAt(e.altKey ? 0.5 : 2, x, y); return; }
 
   if (S.ui.picking) { pickGhost(x, y); return; }
+  if (typeof objectsPointerDown === "function" && objectsPointerDown(e, x, y, t)) return;
   { const dot = pathDotAt(x, y); if (dot) { drag = { kind: "spacing", ...dot, moved: false }; render(); return; } }
   if (t === "pen" || t === "bezsel") { bezPointerDown(x, y, e, t === "pen" ? "pen" : "select"); return; }
 
@@ -1303,10 +1307,12 @@ cv.addEventListener("pointermove", (e) => {
   lastPointer = [e.offsetX, e.offsetY];
   const x = e.offsetX, y = e.offsetY;
   if (!drag) {
-    cv.style.cursor = { hand: "grab", zoom: "zoom-in", brush: "crosshair", motion: "crosshair", link: "pointer", pen: "crosshair", bezsel: "crosshair" }[tool()] || "default";
+    cv.style.cursor = { hand: "grab", zoom: "zoom-in", brush: "crosshair", motion: "crosshair", link: "pointer", pen: "crosshair", bezsel: "crosshair", ellipse: "crosshair", polygon: "crosshair" }[tool()] || "default";
     if (S.ui.bez) { S.ui.bez.hover = toProp(x, y); render(); }
+    if (S.ui.polyDraft) render();
     return;
   }
+  if (drag.kind.startsWith("obj")) { objectsPointerMove(x, y); return; }
   if (drag.kind === "bezanchor") { bezDrag(x, y, e); return; }
   if (drag.kind === "spacing") { dragSpacing(x, y); return; }
   if (drag.kind === "pan") { S.view.ox = drag.ox + x - drag.x; S.view.oy = drag.oy + y - drag.y; S.view.fit = false; render(); return; }
@@ -1370,6 +1376,7 @@ cv.addEventListener("pointermove", (e) => {
 cv.addEventListener("pointerup", async (e) => {
   const d = drag; drag = null;
   if (!d) return;
+  if (d.kind.startsWith("obj")) { objectsPointerUp(d); return; }
   if (d.kind === "brush") await finishBrush(d.pts);
   if (d.kind === "mark" && d.pts.length >= 3) { S.ui.marks.push({ span: d.span, pts: d.pts }); planMotion(); }
   if (d.kind === "spacing" && d.moved) { changed(); toast("Spacing changed. Create In-betweens (Ctrl+Enter) to apply it."); }
@@ -1803,14 +1810,20 @@ function downloadBlob(name, blob) {
 // Every frame from the first to the last keyframe, as the robot will paint it.
 function framesForExport() {
   const ks = keys();
-  if (ks.length < 2 || !Object.keys(S.gen.frames).length) { toast("Create in-betweens first."); return null; }
-  if (S.gen.stale) { toast("In-betweens are out of date. Create In-betweens again before exporting."); return null; }
+  // strokes made from shapes (Objects view) are painted too, placed on every frame
+  const made = (S.doc.shapes || []).filter((sh) => (S.doc.shape_strokes[sh.id] || []).length);
+  if (made.length && !S.ui.shapeFramesOk) { fetchShapeFrames(); toast("Placing strokes on the shapes… export again in a moment."); return null; }
+  const anim = ks.length >= 2 && Object.keys(S.gen.frames).length > 0;
+  if (!anim && !made.length) { toast("Create in-betweens first."); return null; }
+  if (anim && S.gen.stale) { toast("In-betweens are out of date. Create In-betweens again before exporting."); return null; }
+  const shapeFr = made.length ? Object.keys(S.ui.shapeFrames).map(Number) : [];
+  const lo = Math.min(...(anim ? [ks[0].frame] : []), ...shapeFr), hi = Math.max(...(anim ? [ks[ks.length - 1].frame] : []), ...shapeFr);
   const frames = [];
-  for (let f = ks[0].frame; f <= ks[ks.length - 1].frame; f++) {
-    const c = content(f), e = editAt(f);
+  for (let f = lo; f <= hi; f++) {
+    const c = content(f), e = editAt(f), fromShapes = made.length ? S.ui.shapeFrames[f] || [] : [];
     frames.push({ frame: f, kind: c.mode === "key" ? "key" : "inbetween",
                   locked: c.mode === "key" ? c.strokes.map((s) => s.id) : (e ? e.strokes.map((s) => s.id) : []),
-                  strokes: [...c.strokes].sort((a, b) => a.order - b.order || a.id.localeCompare(b.id)) });
+                  strokes: [...c.strokes, ...fromShapes].sort((a, b) => a.order - b.order || a.id.localeCompare(b.id)) });
   }
   return { format: "frida-inbetween-frames", version: 1, method: S.gen.method, cache_dir: S.cfg.cache_dir, frames };
 }
@@ -1823,6 +1836,9 @@ async function openDocFile(file) {
     const d = JSON.parse(await file.text());
     if (d.format !== "frida-inbetween") throw new Error("not a keyframe file");
     d.edits = d.edits || []; d.timing = d.timing || {}; d.paths = d.paths || []; d.trims = d.trims || [];
+    d.shapes = d.shapes || []; d.shape_strokes = d.shape_strokes || {}; d.stroke_offsets = d.stroke_offsets || {};
+    // a file of robot strokes and no shapes opens in the Strokes view; anything with shapes in Objects
+    if (typeof setView === "function") S.ui.view = d.shapes.length || !d.keys.some((k) => k.strokes.length) ? "objects" : "strokes";
     d.version = 3; // older files open unchanged and are saved as version 3
     let maxId = 0;
     for (const k of d.keys) for (const s of k.strokes) { const m = /^s(\d+)$/.exec(s.id); if (m) maxId = Math.max(maxId, +m[1]); }
@@ -1964,6 +1980,7 @@ function renderTimeline() {
     if (k.strokes.length) { tctx.fillStyle = "#e9e9e9"; tctx.fill(); }
     else { tctx.strokeStyle = "#e9e9e9"; tctx.lineWidth = 1.2; tctx.stroke(); tctx.lineWidth = 1; }
   }
+  if (typeof drawShapeKeys === "function") drawShapeKeys(); // object view: shape keys
   // end-of-sequence marker
   if (n > 0) { tctx.strokeStyle = "#cfcfcf"; tctx.strokeRect((n - 1) * CW + 3.5, HEAD + ROW - 11.5, CW - 7, 7); }
   // artist pins on in-betweens
@@ -2021,9 +2038,10 @@ function showContext(x, y, items) {
 }
 
 // ------------------------------------------------------------ keyboard ---
-const TOOLKEYS = { v: "selection", a: "subselection", b: "brush", n: "pen", q: "bezsel", m: "motion", k: "markup", l: "link", h: "hand", z: "zoom" };
+const TOOLKEYS = { e: "ellipse", g: "polygon", v: "selection", a: "subselection", b: "brush", n: "pen", q: "bezsel", m: "motion", k: "markup", l: "link", h: "hand", z: "zoom" };
 document.addEventListener("keydown", (e) => {
   if (e.target.closest("input, select, textarea")) return;
+  if (typeof objectsKey === "function" && objectsKey(e)) return;
   const k = e.key, mod = e.ctrlKey || e.metaKey;
   const run = (c) => { e.preventDefault(); cmds[c](); };
   if (mod) {
@@ -2094,8 +2112,10 @@ function renderProps() {
   else h = frameProps(c);
   if (S.ui.tool === "link" && sel.length) h = linkSummary(f) + h; // in Link mode the count comes first
   if (S.ui.tool === "markup") h = markupProps() + h; // the plan comes first while marking up
+  if (typeof objectProps === "function") h = S.ui.view === "objects" && S.ui.tool !== "markup" ? objectProps() : objectProps() + h;
   body.innerHTML = h;
   bindProps(sel[0], c);
+  if (typeof bindObjects === "function") bindObjects(body);
   bindMarkup(body);
   const op = body.querySelector('[data-ref="opacity"]');
   if (op) op.addEventListener("input", () => { S.ref.opacity = +op.value / 100; S.ref.visible = true; render(); $("tl-refop").value = op.value; $("tl-ref").classList.add("on"); });
@@ -2244,6 +2264,11 @@ function updateModeHint() {
   const f = S.ui.frame, c = content(f);
   let t = "";
   if (S.ui.picking) t = "Click the ghost stroke to link to";
+  else if (S.ui.view === "objects" && ["selection", "brush", "ellipse", "polygon"].includes(S.ui.tool))
+    t = S.ui.polyDraft ? "Polygon · click points · click the first point or Enter to close · Esc cancels"
+      : `Objects · E ellipse, G polygon, B line, V move / drag points · editing on frame ${f + 1} makes it a key`;
+  else if (S.ui.view === "strokes" && S.ui.tool === "selection")
+    t = S.ui.genSel ? "Strokes · drag to move · [ ] turn · - = scale · applies on every frame" : "Strokes · made from your shapes · click one to adjust it";
   else if (S.ui.tool === "link") t = S.ui.linkFirst ? "Link · click the ghost it continues (Esc leaves)" : "Link · click a stroke, then its ghost (Esc leaves)";
   else if (S.ui.tool === "pen") t = S.ui.bez ? "Pen · click = sharp point, drag = curve (Alt breaks the handles) · click first point to close · Enter finishes · Esc cancels" : "Pen · click to start a line (drag for a curve)";
   else if (S.ui.tool === "bezsel") t = S.ui.bez ? "Bezier Selection · click / drag points · click first point or Enter to select · Esc cancels" : "Bezier Selection · outline an area; every stroke it touches is selected (Shift adds)";
@@ -2278,6 +2303,7 @@ function showShortcuts() {
 $("modalclose").onclick = () => { $("modal").hidden = true; };
 
 function renderAll() {
+  if (typeof syncViewButtons === "function") syncViewButtons();
   renderChips();
   document.querySelectorAll(".tool").forEach((b) => b.classList.toggle("active", b.dataset.tool === S.ui.tool));
   $("tl-onion").classList.toggle("on", S.ui.onion);

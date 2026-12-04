@@ -8,6 +8,7 @@ import os
 import threading
 from http.server import ThreadingHTTPServer
 
+import numpy as np
 import pytest
 
 playwright = pytest.importorskip("playwright.sync_api")
@@ -36,7 +37,7 @@ def test_trace_generate_pin_rotate(server):
         errors = []
         pg.on("pageerror", lambda e: errors.append(str(e)))
         pg.goto(server)
-        pg.wait_for_function("S.cfg && S.doc")
+        pg.wait_for_function("S.cfg && S.doc && typeof setView === 'function'"); pg.evaluate("setView('strokes')")  # draw robot strokes directly
         st = pg.locator("#canvas").bounding_box()
         tl = pg.locator("#tlcanvas").bounding_box()
 
@@ -99,7 +100,7 @@ def test_marquee_selects_strokes_it_touches(server):
         errors = []
         pg.on("pageerror", lambda e: errors.append(str(e)))
         pg.goto(server)
-        pg.wait_for_function("S.cfg && S.doc")
+        pg.wait_for_function("S.cfg && S.doc && typeof setView === 'function'"); pg.evaluate("setView('strokes')")  # draw robot strokes directly
         st = pg.locator("#canvas").bounding_box()
 
         def scr(px, py):
@@ -150,7 +151,7 @@ def test_copy_paste_duplicate(server):
         errors = []
         pg.on("pageerror", lambda e: errors.append(str(e)))
         pg.goto(server)
-        pg.wait_for_function("S.cfg && S.doc")
+        pg.wait_for_function("S.cfg && S.doc && typeof setView === 'function'"); pg.evaluate("setView('strokes')")  # draw robot strokes directly
         st = pg.locator("#canvas").bounding_box()
         tl = pg.locator("#tlcanvas").bounding_box()
 
@@ -206,7 +207,7 @@ def test_complex_mark_splits_into_linked_strokes(server):
         errors = []
         pg.on("pageerror", lambda e: errors.append(str(e)))
         pg.goto(server)
-        pg.wait_for_function("S.cfg && S.doc")
+        pg.wait_for_function("S.cfg && S.doc && typeof setView === 'function'"); pg.evaluate("setView('strokes')")  # draw robot strokes directly
         st = pg.locator("#canvas").bounding_box()
         tl = pg.locator("#tlcanvas").bounding_box()
 
@@ -255,7 +256,7 @@ def test_export_frida_plans_zip(server, tmp_path):
         errors = []
         pg.on("pageerror", lambda e: errors.append(str(e)))
         pg.goto(server)
-        pg.wait_for_function("S.cfg && S.doc")
+        pg.wait_for_function("S.cfg && S.doc && typeof setView === 'function'"); pg.evaluate("setView('strokes')")  # draw robot strokes directly
         st = pg.locator("#canvas").bounding_box()
         tl = pg.locator("#tlcanvas").bounding_box()
 
@@ -313,7 +314,7 @@ def test_reference_layer(server, tmp_path):
         errors = []
         pg.on("pageerror", lambda e: errors.append(str(e)))
         pg.goto(server)
-        pg.wait_for_function("S.cfg && S.doc")
+        pg.wait_for_function("S.cfg && S.doc && typeof setView === 'function'"); pg.evaluate("setView('strokes')")  # draw robot strokes directly
         pg.set_input_files("#refinput", files[::-1])
         pg.wait_for_function("S.ref.images.length === 5 && !S.ui.busy", timeout=30000)
         assert pg.evaluate("lastFrame()") >= 4
@@ -358,7 +359,7 @@ def test_motion_path(server, tmp_path):
         errors = []
         pg.on("pageerror", lambda e: errors.append(str(e)))
         pg.goto(server)
-        pg.wait_for_function("S.cfg && S.doc")
+        pg.wait_for_function("S.cfg && S.doc && typeof setView === 'function'"); pg.evaluate("setView('strokes')")  # draw robot strokes directly
         st = pg.locator("#canvas").bounding_box()
 
         def scr(px, py):
@@ -465,7 +466,7 @@ def test_new_keyframe_keeps_span_ease(server):
         errors = []
         pg.on("pageerror", lambda e: errors.append(str(e)))
         pg.goto(server)
-        pg.wait_for_function("S.cfg && S.doc")
+        pg.wait_for_function("S.cfg && S.doc && typeof setView === 'function'"); pg.evaluate("setView('strokes')")  # draw robot strokes directly
         st = pg.locator("#canvas").bounding_box()
 
         def scr(px, py):
@@ -524,7 +525,7 @@ def test_draw_on(server, tmp_path):
         errors = []
         pg.on("pageerror", lambda e: errors.append(str(e)))
         pg.goto(server)
-        pg.wait_for_function("S.cfg && S.doc")
+        pg.wait_for_function("S.cfg && S.doc && typeof setView === 'function'"); pg.evaluate("setView('strokes')")  # draw robot strokes directly
         st = pg.locator("#canvas").bounding_box()
 
         def scr(px, py):
@@ -617,7 +618,7 @@ def test_link_mode(server):
         errors = []
         pg.on("pageerror", lambda e: errors.append(str(e)))
         pg.goto(server)
-        pg.wait_for_function("S.cfg && S.doc")
+        pg.wait_for_function("S.cfg && S.doc && typeof setView === 'function'"); pg.evaluate("setView('strokes')")  # draw robot strokes directly
         st = pg.locator("#canvas").bounding_box()
 
         def scr(px, py):
@@ -740,7 +741,7 @@ def test_drag_and_drop_reference_and_keyframe_file(server, tmp_path):
         errors = []
         pg.on("pageerror", lambda e: errors.append(str(e)))
         pg.goto(server)
-        pg.wait_for_function("S.cfg && S.doc")
+        pg.wait_for_function("S.cfg && S.doc && typeof setView === 'function'"); pg.evaluate("setView('strokes')")  # draw robot strokes directly
         assert pg.locator(".refbox").count() == 1          # the import box shows while there's no reference
         assert pg.evaluate(drop_js, pngs[::-1])             # overlay appears on drag, hides on drop
         pg.wait_for_function("S.ref.images.length === 4 && !S.ui.busy", timeout=30000)
@@ -762,7 +763,7 @@ def test_corner_curve_handles(server):
         errors = []
         pg.on("pageerror", lambda e: errors.append(str(e)))
         pg.goto(server)
-        pg.wait_for_function("S.cfg && S.doc")
+        pg.wait_for_function("S.cfg && S.doc && typeof setView === 'function'"); pg.evaluate("setView('strokes')")  # draw robot strokes directly
         # one stroke with two clear corners, set directly so the test doesn't depend on the fitter
         pg.evaluate("""() => {
             const s = {id: 's1', order: 0, color: [0.05, 0.05, 0.05], xt: 0.3, yt: 0.4, a: 0,
@@ -808,7 +809,7 @@ def _editor(p, server):
     errors = []
     pg.on("pageerror", lambda e: errors.append(str(e)))
     pg.goto(server)
-    pg.wait_for_function("S.cfg && S.doc")
+    pg.wait_for_function("S.cfg && S.doc && typeof setView === 'function'"); pg.evaluate("setView('strokes')")  # draw robot strokes directly
     st = pg.locator("#canvas").bounding_box()
 
     def scr(px, py):
@@ -896,7 +897,7 @@ def test_spacing_chart(server):
         errors = []
         pg.on("pageerror", lambda e: errors.append(str(e)))
         pg.goto(server)
-        pg.wait_for_function("S.cfg && S.doc")
+        pg.wait_for_function("S.cfg && S.doc && typeof setView === 'function'"); pg.evaluate("setView('strokes')")  # draw robot strokes directly
         st = pg.locator("#canvas").bounding_box()
 
         def scr(px, py):
@@ -989,7 +990,7 @@ def test_markup_plans_motion(server):
         errors = []
         pg.on("pageerror", lambda e: errors.append(str(e)))
         pg.goto(server)
-        pg.wait_for_function("S.cfg && S.doc")
+        pg.wait_for_function("S.cfg && S.doc && typeof setView === 'function'"); pg.evaluate("setView('strokes')")  # draw robot strokes directly
         st = pg.locator("#canvas").bounding_box()
 
         def scr(px, py):
@@ -1062,5 +1063,88 @@ def test_markup_plans_motion(server):
         assert turned == pytest.approx(math.pi, abs=0.35)
         far = pg.evaluate(f"[S.doc.keys[0].strokes.find(s => s.id === '{ids[2]}').xt, S.gen.frames[4].strokes.find(s => s.id === '{ids[2]}').xt]")
         assert far[0] == pytest.approx(far[1], abs=1e-6)  # the rest of the frame did not move
+        assert errors == []
+        browser.close()
+
+
+def test_objects_and_strokes_views(server):
+    """Objects view: an ellipse (E) and a pen line (B) become shapes; editing them on another
+    frame adds a key (auto-key) and frames between are tweened. Convert to strokes; the
+    Strokes view places them on every frame, the same stroke ids throughout; dragging one
+    stroke there stores an offset that applies on every frame."""
+    with playwright.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch()
+        except Exception as e:
+            pytest.skip(f"no Chromium: {e}")
+        pg = browser.new_page(viewport={"width": 1440, "height": 900})
+        errors = []
+        pg.on("pageerror", lambda e: errors.append(str(e)))
+        pg.goto(server)
+        pg.wait_for_function("S.cfg && S.doc && typeof objectsPointerDown === 'function'")
+        st = pg.locator("#canvas").bounding_box()
+
+        def scr(px, py):
+            v = pg.evaluate("[S.view.ox, S.view.oy, S.view.scale, S.cfg.canvas_width_m/S.cfg.canvas_height_m]")
+            return st["x"] + v[0] + px * v[2] * v[3], st["y"] + v[1] + py * v[2]
+
+        def drag(pts):
+            pg.mouse.move(*scr(*pts[0]))
+            pg.mouse.down()
+            for q in pts[1:]:
+                pg.mouse.move(*scr(*q), steps=2)
+            pg.mouse.up()
+
+        assert pg.evaluate("S.ui.view") == "objects"
+        pg.keyboard.press("e")
+        drag([(0.15, 0.4), (0.3, 0.6)])                         # ellipse
+        pg.keyboard.press("b")
+        drag([(0.5 + 0.015 * i, 0.2 - 0.04 * math.sin(i * 0.9)) for i in range(20)])  # wavy line
+        shapes = pg.evaluate("S.doc.shapes")
+        assert [s["kind"] for s in shapes] == ["fill", "line"] and all(list(s["keys"]) == ["0"] for s in shapes)
+        assert pg.evaluate("S.doc.keys[0].strokes.length") == 0  # nothing became strokes yet
+        # frame 9: move the ellipse (drag inside it) and squash it (drag a point): one key there
+        pg.evaluate("goto(8)")
+        pg.keyboard.press("v")
+        drag([(0.22, 0.5), (0.52, 0.7)])
+        top = pg.evaluate("toScreen(shapeAt(S.doc.shapes[0], 8)[6])")  # a point near the top
+        pg.mouse.move(st["x"] + top[0], st["y"] + top[1]); pg.mouse.down()
+        pg.mouse.move(st["x"] + top[0], st["y"] + top[1] + 30, steps=4); pg.mouse.up()
+        sh = pg.evaluate("S.doc.shapes[0]")
+        assert sorted(sh["keys"]) == ["0", "8"]
+        mid = pg.evaluate("shapeAt(S.doc.shapes[0], 4)")
+        a0, a8 = np.array(sh["keys"]["0"]), np.array(sh["keys"]["8"])
+        assert np.allclose(mid, (a0 + a8) / 2, atol=1e-6)        # tweened halfway (no ease set)
+        # convert both shapes to strokes
+        pg.evaluate("S.ui.shapeSel = null; renderAll()")
+        pg.click('[data-obj="convertall"]')
+        pg.wait_for_function("S.doc.shapes.every(s => (S.doc.shape_strokes[s.id] || []).length)", timeout=240000)
+        n_ball = len(pg.evaluate("S.doc.shape_strokes.sh1"))
+        n_line = len(pg.evaluate("S.doc.shape_strokes.sh2"))
+        assert n_ball > 5 and n_line >= 1
+        pg.click('[data-view="strokes"]')
+        pg.wait_for_function("S.ui.shapeFramesOk && !S.ui.shapeBusy && Object.keys(S.ui.shapeFrames).length >= 9", timeout=240000)
+        ids0 = pg.evaluate("S.ui.shapeFrames[0].map(s => s.id)")
+        ids8 = pg.evaluate("S.ui.shapeFrames[8].map(s => s.id)")
+        assert ids0 == ids8 and len(ids0) == n_ball + n_line   # hatching shrinks (auto): same strokes
+        # the ball's strokes moved with it: their mean x went right by about the move (0.3)
+        dx = pg.evaluate("(f => { const m = (k) => S.ui.shapeFrames[k].filter(s => s.id.startsWith('sh1.')).reduce((t, s) => t + s.xt, 0) / " + str(n_ball) + "; return m(8) - m(0); })()")
+        assert dx == pytest.approx(0.3, abs=0.05)
+        # drag one ball stroke in the Strokes view on frame 1: the offset applies on frame 9 too
+        pg.evaluate("goto(0)")
+        sid = ids0[0]
+        x0 = pg.evaluate(f"S.ui.shapeFrames[8].find(s => s.id === '{sid}').xt")
+        c = pg.evaluate(f"(() => {{ const s = S.ui.shapeFrames[0].find(s => s.id === '{sid}'); const P = strokeScreenPath(s); return P[Math.floor(P.length / 2)]; }})()")
+        pg.mouse.move(st["x"] + c[0], st["y"] + c[1]); pg.mouse.down()
+        pg.mouse.move(st["x"] + c[0] + 40, st["y"] + c[1], steps=5); pg.mouse.up()
+        off = pg.evaluate(f"S.doc.stroke_offsets['{sid}']")
+        assert off["dx"] > 0.02
+        pg.wait_for_function("S.ui.shapeFramesOk && !S.ui.shapeBusy && S.ui.shapeFrames[8]", timeout=240000)
+        x1 = pg.evaluate(f"S.ui.shapeFrames[8].find(s => s.id === '{sid}').xt")
+        assert x1 - x0 == pytest.approx(off["dx"], abs=0.01)
+        # File > Export (frames, FRIDA plans) includes the strokes made from the shapes
+        out = pg.evaluate("framesForExport()")
+        assert [fr["frame"] for fr in out["frames"]][:9] == list(range(9))
+        assert sum(1 for x in out["frames"][8]["strokes"] if x["id"].startswith("sh1.")) == n_ball
         assert errors == []
         browser.close()

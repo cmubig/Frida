@@ -46,6 +46,20 @@ shortcuts (press `?` in the editor for the full list).
   Linear). **Ease** is set per span in Properties; **F5 / Shift+F5** add or
   remove frames to change timing, as in Animate. A keyframe inserted inside a
   span (F6 / F7) splits it, and both halves keep its ease.
+- **Objects | Strokes views** (switch in the stage bar). *Objects* (the default for a
+  new document) works like ToonSquid / After Effects: draw filled shapes with Ellipse (E)
+  or Polygon (G) and lines with the Brush (B, the pen path is recorded); Selection (V)
+  moves a shape or drags its points. Editing a shape on any frame makes that frame one of
+  its keys (blue squares in the timeline); frames between are tweened with the span's ease
+  or spacing chart. **Convert to strokes** turns a shape into brush strokes attached to it
+  (`shapes.py`): a fill as Hatching, Contour rings or Dabs, a line split into robot strokes
+  where one stroke can't follow it. *Strokes* shows them on every frame, placed from the
+  shapes, with the same stroke ids throughout. When a fill shrinks its strokes either
+  shrink or drop out; *Automatic* shrinks hatching and rings (a missing stroke leaves a
+  stripe) and drops dabs. Drag a stroke in the Strokes view, [ ] to turn it, - = to scale
+  it: the change is an offset that applies on every frame. Export includes these strokes.
+  A file with robot strokes and no shapes opens in the Strokes view, where the older
+  stroke tools work as before.
 - **Markup (K)**: mark up a layer the way you would on paper, then approve the plan.
   Draw an arrow or curve for where the object travels and a loop for a spin (its
   direction is read from how you drew it); write a note such as "slow in",
@@ -233,6 +247,11 @@ keys, `id` and `order` don't. Paths are never painted. The frames file that
 along it sits (0 = earlier key, 1 = later key), rising, e.g. `"0-4": [0.5,
 0.75, 0.875]` (halves into frame 4). The chart is read as the ease through
 those points, linear between them, so it still applies if frames are added.
+
+A document may also carry `shapes` (`[{id, kind: "fill" | "line", keys: {frame:
+[[x, y], ...]}, color, style, shrink, order}]`, every key with the same number of points),
+`shape_strokes` (`{shape id: [strokes at its first key]}`) and `stroke_offsets` (`{stroke
+id: {dx, dy, da, scale}}`).
 
 A motion path may carry `"spin": n`: n extra whole turns of its group about the
 group's centre over the span (+ clockwise on screen), on top of the path; whole turns
