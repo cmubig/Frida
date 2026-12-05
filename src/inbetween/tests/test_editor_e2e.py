@@ -1148,3 +1148,83 @@ def test_objects_and_strokes_views(server):
         assert sum(1 for x in out["frames"][8]["strokes"] if x["id"].startswith("sh1.")) == n_ball
         assert errors == []
         browser.close()
+
+
+def test_layers(server):
+    """Layers beside the timeline: + New Layer adds one above the selected layer, new shapes go
+    on the selected layer, double-click renames, the eye hides (not drawn, not picked, not
+    exported), the lock stops edits, dragging reorders, and the front layer paints last."""
+    with playwright.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch()
+        except Exception as e:
+            pytest.skip(f"no Chromium: {e}")
+        pg = browser.new_page(viewport={"width": 1440, "height": 900})
+        errors = []
+        pg.on("pageerror", lambda e: errors.append(str(e)))
+        pg.goto(server)
+        pg.wait_for_function("S.cfg && S.doc && typeof addLayer === 'function'")
+        st = pg.locator("#canvas").bounding_box()
+
+        def scr(px, py):
+            v = pg.evaluate("[S.view.ox, S.view.oy, S.view.scale, S.cfg.canvas_width_m/S.cfg.canvas_height_m]")
+            return st["x"] + v[0] + px * v[2] * v[3], st["y"] + v[1] + py * v[2]
+
+        def drag(pts):
+            pg.mouse.move(*scr(*pts[0]))
+            pg.mouse.down()
+            for q in pts[1:]:
+                pg.mouse.move(*scr(*q), steps=2)
+            pg.mouse.up()
+
+        assert pg.locator("#tllayers [data-layer]").count() == 1
+        pg.keyboard.press("e")
+        drag([(0.1, 0.3), (0.3, 0.6)])                      # back: on Layer 1
+        pg.click("#tllayers .addlayer")
+        assert [l["name"] for l in pg.evaluate("S.doc.layers")] == ["Layer 2", "Layer 1"]  # new one on top
+        pg.keyboard.press("e")
+        drag([(0.2, 0.35), (0.4, 0.65)])                    # front: on Layer 2, overlapping
+        assert [s["layer"] for s in pg.evaluate("S.doc.shapes")] == ["L1", "L2"]
+        # rename by double-click
+        pg.locator('#tllayers [data-layer="L2"] .lname').dblclick()
+        pg.keyboard.press("Control+a"); pg.keyboard.type("Ball"); pg.keyboard.press("Enter")
+        assert pg.evaluate("S.doc.layers[0].name") == "Ball"
+        # convert; the front layer's strokes come after the back layer's (painted last)
+        pg.evaluate("S.ui.shapeSel = null; renderAll()")
+        pg.click('[data-obj="convertall"]')
+        pg.wait_for_function("S.doc.shapes.every(s => (S.doc.shape_strokes[s.id] || []).length)", timeout=240000)
+        pg.click('[data-view="strokes"]')
+        pg.wait_for_function("S.ui.shapeFramesOk && !S.ui.shapeBusy && S.ui.shapeFrames[0]", timeout=240000)
+        ids = pg.evaluate("S.ui.shapeFrames[0].map(s => s.id.split('.')[0])")
+        assert ids.index("sh2") > max(i for i, x in enumerate(ids) if x == "sh1")
+        # reorder: drag Layer 1 onto Ball -> Layer 1 in front
+        pg.click('[data-view="objects"]')
+        pg.locator('#tllayers [data-layer="L1"]').drag_to(pg.locator('#tllayers [data-layer="L2"]'))
+        assert [l["id"] for l in pg.evaluate("S.doc.layers")] == ["L1", "L2"]
+        # hide Layer 1: not picked on the canvas, not in the stroke frames / export
+        pg.click('#tllayers [data-leye="L1"]')
+        assert pg.evaluate("S.doc.layers[0].visible") is False
+        pg.keyboard.press("v")
+        pg.mouse.click(*scr(0.12, 0.45))                     # only Layer 1's ellipse is here
+        assert pg.evaluate("S.ui.shapeSel") is None
+        pg.click('[data-view="strokes"]')
+        pg.wait_for_function("S.ui.shapeFramesOk && !S.ui.shapeBusy && S.ui.shapeFrames[0]", timeout=240000)
+        assert set(pg.evaluate("S.ui.shapeFrames[0].map(s => s.id.split('.')[0])")) == {"sh2"}
+        # lock Ball: its shape can't be picked or moved, and nothing new goes on it
+        pg.click('[data-view="objects"]')
+        pg.click('#tllayers [data-leye="L1"]')
+        pg.click('#tllayers [data-llock="L2"]')
+        pg.locator('#tllayers [data-layer="L2"] .lname').click()
+        before = pg.evaluate("JSON.stringify(S.doc.shapes)")
+        drag([(0.38, 0.5), (0.5, 0.6)])
+        pg.keyboard.press("e")
+        drag([(0.6, 0.2), (0.7, 0.3)])
+        assert pg.evaluate("JSON.stringify(S.doc.shapes)") == before
+        # delete a layer (and its shapes); undo brings both back
+        pg.locator('#tllayers [data-layer="L1"] .lname').click()
+        pg.click('#tllayers [data-ldel="L1"]')
+        assert [l["id"] for l in pg.evaluate("S.doc.layers")] == ["L2"] and len(pg.evaluate("S.doc.shapes")) == 1
+        pg.keyboard.press("Control+z")
+        assert len(pg.evaluate("S.doc.layers")) == 2 and len(pg.evaluate("S.doc.shapes")) == 2
+        assert errors == []
+        browser.close()

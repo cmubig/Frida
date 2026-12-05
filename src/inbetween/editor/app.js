@@ -1942,17 +1942,19 @@ const CW = 14, HEAD = 22, ROW = 26;
 function renderTimeline() {
   const n = Math.max(lastFrame() + 1, 0), cols = Math.max(n + 40, Math.ceil($("tlframes").clientWidth / CW) + 1);
   const d = devicePixelRatio || 1;
-  tl.width = cols * CW * d; tl.height = (HEAD + ROW + 2) * d; tl.style.width = cols * CW + "px"; tl.style.height = HEAD + ROW + 2 + "px";
+  const rows = 1 + (S.doc.layers || []).length, TH = HEAD + ROW * rows + 2; // row 0: drawn strokes; then one row per layer
+  tl.width = cols * CW * d; tl.height = TH * d; tl.style.width = cols * CW + "px"; tl.style.height = TH + "px";
   tctx.setTransform(d, 0, 0, d, 0, 0);
-  tctx.fillStyle = "#282828"; tctx.fillRect(0, 0, cols * CW, HEAD + ROW + 2);
+  tctx.fillStyle = "#282828"; tctx.fillRect(0, 0, cols * CW, TH);
   tctx.font = "10px sans-serif"; tctx.textAlign = "center";
   for (let i = 0; i < cols; i++) {
     const x = i * CW;
     if ((i + 1) % 5 === 0 || i === 0) { tctx.fillStyle = "#9a9a9a"; tctx.fillText(String(i + 1), x + CW / 2, 14); }
     tctx.fillStyle = i < n ? ((i + 1) % 5 === 0 ? "#3d3d3d" : "#353535") : "#2b2b2b";
-    tctx.fillRect(x, HEAD, CW, ROW);
-    tctx.strokeStyle = "#232323"; tctx.beginPath(); tctx.moveTo(x + 0.5, HEAD); tctx.lineTo(x + 0.5, HEAD + ROW); tctx.stroke();
+    tctx.fillRect(x, HEAD, CW, ROW * rows);
+    tctx.strokeStyle = "#232323"; tctx.beginPath(); tctx.moveTo(x + 0.5, HEAD); tctx.lineTo(x + 0.5, HEAD + ROW * rows); tctx.stroke();
   }
+  for (let r = 1; r <= rows; r++) { tctx.fillStyle = "#232323"; tctx.fillRect(0, HEAD + ROW * r - 1, cols * CW, 1); }
   // frames covered by the reference layer: a thin teal line along the top of the row
   if (S.ref.images.length) {
     tctx.fillStyle = S.ref.visible ? "#3fa7a0" : "#2f5e5b";
@@ -1988,9 +1990,10 @@ function renderTimeline() {
   for (const e of S.doc.edits) if (e.strokes.length) { const x = e.frame * CW + CW / 2, y = HEAD + ROW - 5; tctx.beginPath(); tctx.moveTo(x, y - 3); tctx.lineTo(x + 3, y); tctx.lineTo(x, y + 3); tctx.lineTo(x - 3, y); tctx.fill(); }
   // playhead
   const px = S.ui.frame * CW;
-  tctx.fillStyle = "rgba(232,71,60,.25)"; tctx.fillRect(px, HEAD, CW, ROW);
-  tctx.fillStyle = "#e8473c"; tctx.fillRect(px, 3, CW, 16); tctx.fillRect(px + CW / 2 - 0.5, HEAD, 1, ROW);
+  tctx.fillStyle = "rgba(232,71,60,.25)"; tctx.fillRect(px, HEAD, CW, ROW * rows);
+  tctx.fillStyle = "#e8473c"; tctx.fillRect(px, 3, CW, 16); tctx.fillRect(px + CW / 2 - 0.5, HEAD, 1, ROW * rows);
   tctx.fillStyle = "#fff"; tctx.font = "bold 9px sans-serif"; tctx.fillText(String(S.ui.frame + 1), px + CW / 2, 14);
+  if (typeof renderLayerList === "function") renderLayerList();
 }
 function frameAt(e) { return Math.max(0, Math.floor(e.offsetX / CW)); }
 let tlDrag = false;

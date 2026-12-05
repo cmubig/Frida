@@ -60,6 +60,13 @@ shortcuts (press `?` in the editor for the full list).
   it: the change is an offset that applies on every frame. Export includes these strokes.
   A file with robot strokes and no shapes opens in the Strokes view, where the older
   stroke tools work as before.
+- **Layers** (left of the timeline): **+ New Layer** at the bottom adds one above the
+  selected layer; new shapes go on the selected layer (also settable per shape in
+  Properties). Each row shows its shapes' keys and the span they animate over. The eye
+  hides a layer (not shown, not picked, not exported), the lock stops edits, double-click
+  renames, dragging a row reorders, ✕ on the selected row deletes it with its shapes
+  (Ctrl+Z undoes). The top row is in front: painted last. The first row, *Drawn strokes*,
+  holds strokes drawn directly in the Strokes view.
 - **Markup (K)**: mark up a layer the way you would on paper, then approve the plan.
   Draw an arrow or curve for where the object travels and a loop for a spin (its
   direction is read from how you drew it); write a note such as "slow in",
@@ -248,7 +255,8 @@ along it sits (0 = earlier key, 1 = later key), rising, e.g. `"0-4": [0.5,
 0.75, 0.875]` (halves into frame 4). The chart is read as the ease through
 those points, linear between them, so it still applies if frames are added.
 
-A document may also carry `shapes` (`[{id, kind: "fill" | "line", keys: {frame:
+A document may also carry `layers` (`[{id, name, visible, locked}]`, front first),
+`shapes` (`[{id, layer, kind: "fill" | "line", keys: {frame:
 [[x, y], ...]}, color, style, shrink, order}]`, every key with the same number of points),
 `shape_strokes` (`{shape id: [strokes at its first key]}`) and `stroke_offsets` (`{stroke
 id: {dx, dy, da, scale}}`).

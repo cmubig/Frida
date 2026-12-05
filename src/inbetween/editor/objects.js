@@ -10,9 +10,15 @@
 //   Strokes  the brush strokes on every frame, placed from the shapes (/api/shapes/frames).
 //            Dragging one of them, or [ ] to turn it, - = to scale it, stores an offset for that
 //            stroke that applies on every frame.
-// Document fields: shapes [{id, kind: "fill" | "line", keys: {frame: [[x, y], ...]}, color,
-// style, shrink, order}], shape_strokes {shape id: [stroke at the shape's first key, ...]},
-// stroke_offsets {stroke id: {dx, dy, da, scale}}.
+// Layers, as in ToonSquid / After Effects: a row each in the timeline (eye = show, lock =
+// no edits, double-click = rename, drag = reorder, + New Layer at the bottom). The top row
+// is in front: it is drawn and painted last. New shapes go on the selected layer; hidden
+// layers are neither shown nor exported. The timeline's first row, "Drawn strokes", holds
+// strokes drawn directly in the Strokes view (the keyframe file's own keys).
+// Document fields: layers [{id, name, visible, locked}] (front first), shapes [{id, layer,
+// kind: "fill" | "line", keys: {frame: [[x, y], ...]}, color, style, shrink, order}],
+// shape_strokes {shape id: [stroke at the shape's first key, ...]}, stroke_offsets {stroke
+// id: {dx, dy, da, scale}}.
 
 S.ui.view = "objects";
 S.ui.shapeSel = null;      // selected shape id (object view)
@@ -24,8 +30,21 @@ S.ui.shapeBusy = false;
 
 function ensureShapeFields(d) {
   d.shapes = d.shapes || []; d.shape_strokes = d.shape_strokes || {}; d.stroke_offsets = d.stroke_offsets || {};
+  if (!d.layers || !d.layers.length) d.layers = [{ id: "L1", name: "Layer 1", visible: true, locked: false }];
+  for (const sh of d.shapes) if (!sh.layer || !d.layers.some((l) => l.id === sh.layer)) sh.layer = d.layers[d.layers.length - 1].id;
   return d;
 }
+const layers = () => ensureShapeFields(S.doc).layers;
+const layerById = (id) => layers().find((l) => l.id === id) || null;
+function activeLayer() {
+  let l = layerById(S.ui.layer);
+  if (!l) { l = layers()[0]; S.ui.layer = l.id; }
+  return l;
+}
+const layerOf = (sh) => layerById(sh.layer) || layers()[0];
+const layerRank = (id) => layers().findIndex((l) => l.id === id); // 0 = front
+const shapesBackToFront = () => [...shapes()].sort((a, b) => layerRank(b.layer) - layerRank(a.layer) || a.order - b.order);
+const editable = (sh) => { const l = layerOf(sh); return l.visible && !l.locked; };
 const shapes = () => ensureShapeFields(S.doc).shapes;
 const shapeById = (id) => shapes().find((s) => s.id === id) || null;
 const shapeKeys = (sh) => Object.keys(sh.keys).map(Number).sort((a, b) => a - b);
@@ -51,10 +70,12 @@ function setShapeKey(sh, f, pts) {
   invalidateShapes();
 }
 function newShape(kind, pts) {
+  const L = activeLayer();
+  if (!L.visible || L.locked) { toast(`${L.name} is ${L.locked ? "locked" : "hidden"}: pick another layer or ${L.locked ? "unlock" : "show"} it.`); renderAll(); return; }
   pushUndo();
   const n = (S.doc.editor.next_shape || 1);
   S.doc.editor.next_shape = n + 1;
-  const sh = { id: `sh${n}`, kind, keys: {}, color: kind === "fill" ? [0.9, 0.42, 0.12] : [0.12, 0.2, 0.45],
+  const sh = { id: `sh${n}`, layer: L.id, kind, keys: {}, color: kind === "fill" ? [0.9, 0.42, 0.12] : [0.12, 0.2, 0.45],
                style: "hatch", shrink: "auto", order: shapes().length };
   setShapeKey(sh, S.ui.frame, pts);
   shapes().push(sh);
@@ -80,7 +101,8 @@ function tracePts(pts, closed) {
 }
 function drawObjects(f) {
   ctx.save(); ctx.lineJoin = "round"; ctx.lineCap = "round";
-  for (const sh of [...shapes()].sort((a, b) => a.order - b.order)) {
+  for (const sh of shapesBackToFront()) {
+    if (!layerOf(sh).visible) continue;
     const pts = shapeAt(sh, f), sel = sh.id === S.ui.shapeSel;
     if (sh.kind === "fill") {
       tracePts(pts, true); ctx.fillStyle = rgbStr(sh.color, 0.55); ctx.fill();
@@ -110,25 +132,114 @@ function drawShapeStrokes(f) {
   const g = genStrokes(f).find((s) => s.id === S.ui.genSel);
   if (g) drawSelection(g);
 }
-function drawShapeKeys() { // shape keys in the timeline: small blue squares along the top of the row
-  for (const sh of shapes()) for (const k of shapeKeys(sh)) {
-    const x = k * CW + CW / 2, y = HEAD + 6, on = sh.id === S.ui.shapeSel;
-    tctx.fillStyle = on ? "#4aa3ff" : "#2f6fb8";
-    tctx.fillRect(x - 3, y - 3, 6, 6);
-  }
+function drawShapeKeys() { // each layer's row: its shapes' keys (squares) and the span they animate over
+  layers().forEach((L, r) => {
+    const y = HEAD + ROW * (r + 1) + ROW / 2;
+    if (L.id === S.ui.layer) { tctx.fillStyle = "rgba(74,163,255,.10)"; tctx.fillRect(0, y - ROW / 2, tl.width, ROW - 1); }
+    for (const sh of shapes().filter((x) => x.layer === L.id)) {
+      const ks = shapeKeys(sh), on = sh.id === S.ui.shapeSel, dim = !L.visible;
+      if (ks.length > 1) { tctx.fillStyle = dim ? "#3a3f46" : "#3c5f88"; tctx.fillRect(ks[0] * CW + CW / 2, y - 1, (ks[ks.length - 1] - ks[0]) * CW, 2); }
+      for (const k of ks) { tctx.fillStyle = dim ? "#555" : on ? "#4aa3ff" : "#2f6fb8"; tctx.fillRect(k * CW + CW / 2 - 3.5, y - 3.5, 7, 7); }
+    }
+  });
+}
+// The layer list beside the timeline rows.
+function renderLayerList() {
+  const box = $("tllayers");
+  if (!box || box.querySelector("input:focus")) return; // don't rebuild under a rename
+  const eye = (v) => v ? '<svg viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z" fill="none" stroke-width="1.6"/><circle cx="12" cy="12" r="3" fill="none" stroke-width="1.6"/></svg>'
+    : '<svg viewBox="0 0 24 24"><path d="M3 3l18 18M10.6 6.1A9.8 9.8 0 0 1 12 6c6 0 10 6 10 6a17 17 0 0 1-3.2 3.8M6.1 7.4C3.6 9.3 2 12 2 12s4 7 10 7c1.6 0 3-.4 4.3-1" fill="none" stroke-width="1.6"/></svg>';
+  const lock = (v) => v ? '<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="1.5" fill="none" stroke-width="1.6"/><path d="M8 11V8a4 4 0 0 1 8 0v3" fill="none" stroke-width="1.6"/></svg>'
+    : '<svg viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="1.5" fill="none" stroke-width="1.6" opacity=".45"/><path d="M8 11V8a4 4 0 0 1 7.5-2" fill="none" stroke-width="1.6" opacity=".45"/></svg>';
+  box.innerHTML = `<div class="tlhead"></div>
+    <div class="layer strokesrow${S.ui.view === "strokes" ? " active" : ""}" title="Strokes drawn directly in the Strokes view (Brush, Pen, keyframes F6 / F7)">✎ Drawn strokes</div>` +
+    layers().map((L) => `<div class="layer${L.id === S.ui.layer && S.ui.view === "objects" ? " active" : ""}${L.visible ? "" : " hidden"}" draggable="true" data-layer="${L.id}">
+      <button class="lbtn" data-leye="${L.id}" title="${L.visible ? "Hide" : "Show"} layer">${eye(L.visible)}</button><button class="lbtn" data-llock="${L.id}" title="${L.locked ? "Unlock" : "Lock"} layer">${lock(L.locked)}</button><span class="lname" title="Double-click to rename; drag to reorder">${L.name.replace(/</g, "&lt;")}</span>
+      ${layers().length > 1 && L.id === S.ui.layer ? `<button class="lbtn ldel" data-ldel="${L.id}" title="Delete layer (and its shapes; Ctrl+Z undoes)">✕</button>` : ""}</div>`).join("") +
+    `<button class="addlayer" data-laddlayer title="New layer above the selected one">+ New Layer</button>`;
+  box.querySelector(".strokesrow").addEventListener("click", () => setView("strokes"));
+  box.querySelector("[data-laddlayer]").addEventListener("click", addLayer);
+  box.querySelectorAll("[data-layer]").forEach((row) => {
+    const id = row.dataset.layer;
+    row.addEventListener("click", (e) => {
+      if (e.target.closest(".lbtn") || (S.ui.layer === id && S.ui.view === "objects")) return; // already selected: keep the row (double-click renames)
+      S.ui.layer = id; if (S.ui.view !== "objects") setView("objects"); else renderAll();
+    });
+    row.querySelector(".lname").addEventListener("dblclick", () => renameLayer(row, id));
+    row.addEventListener("dragstart", (e) => { e.dataTransfer.setData("text/x-layer", id); e.dataTransfer.effectAllowed = "move"; });
+    row.addEventListener("dragover", (e) => { if (e.dataTransfer.types.includes("text/x-layer")) { e.preventDefault(); row.classList.add("dropover"); } });
+    row.addEventListener("dragleave", () => row.classList.remove("dropover"));
+    row.addEventListener("drop", (e) => { e.preventDefault(); e.stopPropagation(); row.classList.remove("dropover"); moveLayer(e.dataTransfer.getData("text/x-layer"), id); });
+  });
+  box.querySelectorAll("[data-leye]").forEach((b) => b.addEventListener("click", () => layerFlag(b.dataset.leye, "visible")));
+  box.querySelectorAll("[data-llock]").forEach((b) => b.addEventListener("click", () => layerFlag(b.dataset.llock, "locked")));
+  box.querySelectorAll("[data-ldel]").forEach((b) => b.addEventListener("click", () => deleteLayer(b.dataset.ldel)));
+}
+function addLayer() {
+  pushUndo();
+  const n = (S.doc.editor.next_layer || layers().length + 1);
+  S.doc.editor.next_layer = n + 1;
+  const L = { id: `L${n}`, name: `Layer ${n}`, visible: true, locked: false }, at = Math.max(0, layerRank(activeLayer().id));
+  layers().splice(at, 0, L); // above the selected layer
+  S.ui.layer = L.id; S.ui.shapeSel = null;
+  if (S.ui.view !== "objects") S.ui.view = "objects";
+  changed(); renderAll();
+}
+function deleteLayer(id) {
+  if (layers().length < 2) return;
+  pushUndo();
+  const gone = shapes().filter((sh) => sh.layer === id);
+  for (const sh of gone) { for (const st of S.doc.shape_strokes[sh.id] || []) delete S.doc.stroke_offsets[st.id]; delete S.doc.shape_strokes[sh.id]; }
+  S.doc.shapes = shapes().filter((sh) => sh.layer !== id);
+  const name = layerById(id).name;
+  S.doc.layers = layers().filter((l) => l.id !== id);
+  S.ui.layer = layers()[0].id; S.ui.shapeSel = null;
+  invalidateShapes(); changed(); renderAll();
+  toast(`Deleted ${name}${gone.length ? ` and its ${gone.length} shape${gone.length > 1 ? "s" : ""}` : ""} (Ctrl+Z undoes).`);
+}
+function layerFlag(id, key) {
+  pushUndo();
+  const L = layerById(id); L[key] = !L[key];
+  if (key === "visible" || key === "locked") { const sel = shapeById(S.ui.shapeSel); if (sel && sel.layer === id && !editable(sel)) S.ui.shapeSel = null; }
+  if (key === "visible") invalidateShapes();
+  changed(); renderAll();
+}
+function moveLayer(id, ontoId) {
+  if (!id || id === ontoId) return;
+  pushUndo();
+  const ls = layers(), from = ls.findIndex((l) => l.id === id), L = ls.splice(from, 1)[0];
+  ls.splice(ls.findIndex((l) => l.id === ontoId) + (from <= ls.findIndex((l) => l.id === ontoId) ? 1 : 0), 0, L);
+  invalidateShapes(); changed(); renderAll();
+}
+function renameLayer(row, id) {
+  const span = row.querySelector(".lname"), L = layerById(id);
+  const inp = document.createElement("input"); inp.className = "lrename"; inp.value = L.name;
+  span.replaceWith(inp); inp.focus(); inp.select();
+  let done = false;
+  const finish = (keep) => {
+    if (done) return; done = true;
+    const v = inp.value.trim();
+    if (keep && v && v !== L.name) { pushUndo(); L.name = v; changed(); }
+    inp.blur(); renderAll();
+  };
+  inp.addEventListener("keydown", (e) => { e.stopPropagation(); if (e.key === "Enter") finish(true); if (e.key === "Escape") finish(false); });
+  inp.addEventListener("blur", () => finish(true));
 }
 
 // ---------------------------------------------------- stroke view frames ---
 async function fetchShapeFrames() {
   if (S.ui.shapeBusy) return;
-  const made = shapes().filter((sh) => (S.doc.shape_strokes[sh.id] || []).length);
+  const made = shapes().filter((sh) => (S.doc.shape_strokes[sh.id] || []).length && layerOf(sh).visible);
   if (!made.length) { S.ui.shapeFrames = {}; S.ui.shapeFramesOk = true; return; }
   const hi = Math.max(lastFrame(), ...made.flatMap(shapeKeys)), frames = Array.from({ length: hi + 1 }, (_, i) => i);
   S.ui.shapeBusy = true; status("Placing strokes on the shapes…");
   try {
     const res = await api("/api/shapes/frames", { shapes: made, shape_strokes: S.doc.shape_strokes,
       offsets: S.doc.stroke_offsets, timing: S.doc.timing, frames });
-    S.ui.shapeFrames = Object.fromEntries(Object.entries(res.frames).map(([f, v]) => [+f, v]));
+    // paint order: back layers first, then shape order, then the shape's own stroke order
+    const rank = Object.fromEntries(made.map((sh) => [sh.id, (layers().length - layerRank(sh.layer)) * 1e6 + sh.order * 1e3]));
+    for (const v of Object.values(res.frames)) for (const st of v) st.order = rank[st.id.split(".")[0]] + (st.order % 1000);
+    S.ui.shapeFrames = Object.fromEntries(Object.entries(res.frames).map(([f, v]) => [+f, v.sort((a, b) => a.order - b.order)]));
     S.ui.shapeFramesOk = true; status("");
   } catch (e) { toast(`Could not place strokes: ${e.message}`); S.ui.shapeFramesOk = true; S.ui.shapeFrames = {}; }
   finally { S.ui.shapeBusy = false; render(); }
@@ -148,11 +259,12 @@ async function convertShape(sh) {
 // ----------------------------------------------------------------- input ---
 function shapeHit(x, y) {
   const f = S.ui.frame, sel = shapeById(S.ui.shapeSel);
-  if (sel) {
+  if (sel && editable(sel)) {
     const pts = shapeAt(sel, f);
     for (let i = 0; i < pts.length; i++) { const [sx, sy] = toScreen(pts[i]); if (Math.hypot(sx - x, sy - y) < 7) return { sh: sel, i }; }
   }
-  for (const sh of [...shapes()].sort((a, b) => b.order - a.order)) {
+  for (const sh of shapesBackToFront().reverse()) {
+    if (!editable(sh)) continue;
     const P = shapeAt(sh, f).map(toScreen);
     if (sh.kind === "fill" ? pointInPolygon([x, y], P) || distToPath(x, y, P.concat([P[0]])) < 6 : distToPath(x, y, P) < 7) return { sh };
   }
@@ -179,7 +291,7 @@ function objectsPointerDown(e, x, y, t) {
   if (t === "selection") {
     const hit = shapeHit(x, y);
     if (!hit) { S.ui.shapeSel = null; renderAll(); return true; }
-    S.ui.shapeSel = hit.sh.id;
+    S.ui.shapeSel = hit.sh.id; S.ui.layer = hit.sh.layer;
     drag = hit.i !== undefined ? { kind: "objpt", sh: hit.sh, i: hit.i, moved: false }
                                : { kind: "objmove", sh: hit.sh, last: toProp(x, y), moved: false };
     renderAll(); return true;
@@ -274,7 +386,7 @@ function objectProps() {
   const sh = shapeById(S.ui.shapeSel), all = shapes();
   if (!sh) {
     const n = all.filter((s) => (S.doc.shape_strokes[s.id] || []).length).length;
-    return `<div class="psec"><h4>Objects</h4><div class="pinfo">Draw a fill with Ellipse (E) or Polygon (G), or a line with the Brush (B).
+    return `<div class="psec"><h4>Objects · ${activeLayer().name.replace(/</g, "&lt;")}</h4><div class="pinfo">Draw a fill with Ellipse (E) or Polygon (G), or a line with the Brush (B): it goes on the selected layer (timeline, left; + New Layer at the bottom).
       Select (V) to move a shape or drag its points. Editing a shape on another frame makes a key there; frames between keys are tweened.
       ${all.length ? `<br><b>${all.length}</b> shape${all.length > 1 ? "s" : ""}, ${n} converted to strokes.` : ""}</div>
       ${all.length ? `<button class="pbtn" data-obj="convertall">Convert all to strokes</button>` : ""}</div>`;
@@ -285,6 +397,7 @@ function objectProps() {
   const opt = (v, cur, label) => `<option value="${v}" ${v === cur ? "selected" : ""}>${label}</option>`;
   return `<div class="psec"><h4>${sh.kind === "fill" ? "Fill" : "Line"} ${sh.id}</h4>
     <div class="pinfo">Keys on frame${ks.length > 1 ? "s" : ""} ${ks.map((k) => k + 1).join(", ")}${ks.length < 2 ? " (edit it on another frame to animate it)" : ""}.</div>
+    <div class="prow"><label>Layer</label><select data-obj="layer">${layers().map((l) => opt(l.id, sh.layer, l.name)).join("")}</select></div>
     <div class="prow"><label>Color</label><input type="color" data-obj="color" value="${hex}"></div>
     ${sh.kind === "fill" ? `<div class="prow"><label>Strokes</label><select data-obj="style">${opt("hatch", sh.style, "Hatching")}${opt("contour", sh.style, "Contour rings")}${opt("dabs", sh.style, "Dabs")}</select></div>
     <div class="prow"><label>When it shrinks</label><select data-obj="shrink">${opt("auto", sh.shrink, "Automatic")}${opt("shrink", sh.shrink, "Strokes shrink")}${opt("drop", sh.shrink, "Strokes drop out")}</select></div>
@@ -300,6 +413,7 @@ function bindObjects(body) {
   on("convert", "click", () => sh && convertShape(sh));
   on("delete", "click", () => sh && deleteShape(sh.id));
   on("resetgen", "click", () => { pushUndo(); delete S.doc.stroke_offsets[S.ui.genSel]; invalidateShapes(); changed(); renderAll(); });
+  on("layer", "change", (e) => { pushUndo(); sh.layer = e.target.value; S.ui.layer = sh.layer; invalidateShapes(); changed(); renderAll(); });
   on("color", "input", (e) => { const h = e.target.value; sh.color = [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255); invalidateShapes(); changed(); });
   on("style", "change", (e) => { pushUndo(); sh.style = e.target.value; changed(); renderAll(); toast("Convert again to use the new stroke style."); });
   on("shrink", "change", (e) => { pushUndo(); sh.shrink = e.target.value; invalidateShapes(); changed(); renderAll(); });
