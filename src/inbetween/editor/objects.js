@@ -49,7 +49,7 @@ const shapes = () => ensureShapeFields(S.doc).shapes;
 const shapeById = (id) => shapes().find((s) => s.id === id) || null;
 const shapeKeys = (sh) => Object.keys(sh.keys).map(Number).sort((a, b) => a - b);
 const rgbStr = (c, a = 1) => `rgba(${Math.round(c[0] * 255)},${Math.round(c[1] * 255)},${Math.round(c[2] * 255)},${a})`;
-function invalidateShapes() { S.ui.shapeFramesOk = false; }
+function invalidateShapes() { S.ui.shapeFramesOk = false; if (S.ui.shapeBusy) S.ui.shapeDirty = true; } // placed again after a change
 
 // The shape's points at frame f: its key, or tweened between keys by the span's timing.
 function shapeAt(sh, f) {
@@ -227,22 +227,38 @@ function renameLayer(row, id) {
 }
 
 // ---------------------------------------------------- stroke view frames ---
+// Places the strokes on the shapes for every frame: the current frame first (shown at once),
+// then the rest. Frames where no shape moves are placed once on the server.
 async function fetchShapeFrames() {
   if (S.ui.shapeBusy) return;
   const made = shapes().filter((sh) => (S.doc.shape_strokes[sh.id] || []).length && layerOf(sh).visible);
-  if (!made.length) { S.ui.shapeFrames = {}; S.ui.shapeFramesOk = true; return; }
-  const hi = Math.max(lastFrame(), ...made.flatMap(shapeKeys)), frames = Array.from({ length: hi + 1 }, (_, i) => i);
+  if (!made.length) { S.ui.shapeFrames = {}; S.ui.shapeFramesOk = true; renderAll(); return; }
+  const hi = Math.max(lastFrame(), ...made.flatMap(shapeKeys)), cur = Math.min(S.ui.frame, hi);
+  const all = Array.from({ length: hi + 1 }, (_, i) => i);
+  const rank = Object.fromEntries(made.map((sh) => [sh.id, (layers().length - layerRank(sh.layer)) * 1e6 + sh.order * 1e3]));
+  const ask = (frames) => api("/api/shapes/frames", { shapes: made, shape_strokes: S.doc.shape_strokes,
+    offsets: S.doc.stroke_offsets, timing: S.doc.timing, frames });
+  const take = (res) => { // paint order: back layers first, then shape order, then the shape's own stroke order
+    const out = {};
+    for (const [f, v] of Object.entries(res.frames)) {
+      for (const st of v) st.order = rank[st.id.split(".")[0]] + (st.order % 1000);
+      out[+f] = v.sort((a, b) => a.order - b.order);
+    }
+    return out;
+  };
   S.ui.shapeBusy = true; status("Placing strokes on the shapes…");
+  const ver = (S.ui.shapeVer = (S.ui.shapeVer || 0) + 1);
   try {
-    const res = await api("/api/shapes/frames", { shapes: made, shape_strokes: S.doc.shape_strokes,
-      offsets: S.doc.stroke_offsets, timing: S.doc.timing, frames });
-    // paint order: back layers first, then shape order, then the shape's own stroke order
-    const rank = Object.fromEntries(made.map((sh) => [sh.id, (layers().length - layerRank(sh.layer)) * 1e6 + sh.order * 1e3]));
-    for (const v of Object.values(res.frames)) for (const st of v) st.order = rank[st.id.split(".")[0]] + (st.order % 1000);
-    S.ui.shapeFrames = Object.fromEntries(Object.entries(res.frames).map(([f, v]) => [+f, v.sort((a, b) => a.order - b.order)]));
-    S.ui.shapeFramesOk = true; status("");
-  } catch (e) { toast(`Could not place strokes: ${e.message}`); S.ui.shapeFramesOk = true; S.ui.shapeFrames = {}; }
-  finally { S.ui.shapeBusy = false; render(); }
+    S.ui.shapeFrames = take(await ask([cur])); S.ui.shapeFramesOk = true; render();
+    const rest = take(await ask(all));
+    if (ver === S.ui.shapeVer) S.ui.shapeFrames = rest;
+    status("");
+  } catch (e) { toast(`Could not place strokes: ${e.message}. If you just applied a patch, restart the editor server.`); S.ui.shapeFrames = {}; S.ui.shapeFramesOk = true; status(""); }
+  finally {
+    S.ui.shapeBusy = false;
+    if (S.ui.shapeDirty) { S.ui.shapeDirty = false; S.ui.shapeFramesOk = false; } // changed meanwhile: place again
+    renderAll();
+  }
 }
 async function convertShape(sh) {
   toast(`Converting ${sh.id} to strokes…`);
@@ -253,7 +269,7 @@ async function convertShape(sh) {
     sh.converted_from = JSON.stringify(sh.keys[shapeKeys(sh)[0]]);
     invalidateShapes(); changed(); renderAll();
     toast(`${sh.id}: ${res.strokes.length} strokes. Switch to the Strokes view to see them.`);
-  } catch (e) { toast(`Could not convert: ${e.message}`); }
+  } catch (e) { toast(`Could not convert: ${e.message}. If you just applied a patch, restart the editor server.`); }
 }
 
 // ----------------------------------------------------------------- input ---

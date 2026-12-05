@@ -187,9 +187,14 @@ def make_handler(state: State):
                     if b is None:
                         b = convert(r, shape, [Stroke.from_dict(x) for x in made])
                         state.bound_cache = {key: b, **{k: v for k, v in list(state.bound_cache.items())[-30:]}}
+                    ks = sorted(shape.keys)
+                    done = {}  # before its first key / after its last the shape holds: place once
                     for f in frames:
-                        frames[f] += [st.to_dict() for st in strokes_at(r, b, f, offsets=req.get("offsets", {}),
-                                                                         timing=req.get("timing", {}))]
+                        fe = min(max(f, ks[0]), ks[-1])
+                        if fe not in done:
+                            done[fe] = [st.to_dict() for st in strokes_at(r, b, fe, offsets=req.get("offsets", {}),
+                                                                           timing=req.get("timing", {}))]
+                        frames[f] += done[fe]
                 return {"frames": {str(f): v for f, v in frames.items()}}
             if self.path == "/api/interpret":  # markup -> motion units by a language model (notation.py)
                 from .notation import interpret
