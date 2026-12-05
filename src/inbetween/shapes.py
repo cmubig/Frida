@@ -148,22 +148,41 @@ def stroke_points(r: Renderer, s: Stroke) -> np.ndarray:
     return to_m(r, yx[:, ::-1])
 
 
-def place_similar(r: Renderer, s: Stroke, src: np.ndarray, dst: np.ndarray) -> Stroke:
+def place_similar(r: Renderer, s: Stroke, src: np.ndarray, dst: np.ndarray, scale: bool = True) -> Stroke:
     """The stroke moved, turned and scaled (a similarity) so its path points src (meters)
-    land as close as possible on dst. Pressure (brush width) is unchanged."""
-    from .carry import fit_pose
+    land as close as possible on dst. Pressure (brush width) is unchanged.
+
+    Closed form, no optimization: a FRIDA stroke's path is its stroke-local shape turned by
+    `a` and moved to (xt, yt), so a move and turn of the path is exactly a new pose: the best
+    rigid motion src -> dst (Procrustes) with turn theta gives anchor' = c_dst + R(theta)
+    (anchor - c_src) and a' = a - theta (FRIDA's `a` turns counterclockwise on screen, y
+    down). Scaling goes through the corner points, which scales the path only nearly
+    linearly (fillet and clamp details), so the scaled stroke's actual path is measured, its
+    scale corrected once, and then placed rigidly. Exact for moves and turns; scaled strokes
+    are within a fraction of a millimetre."""
     cs, cd = src.mean(0), dst.mean(0)
-    a, b = src - cs, dst - cd
-    na = float((a ** 2).sum())
-    scale = math.sqrt(float((b ** 2).sum()) / na) if na > 1e-18 else 1.0
+    A, B = src - cs, dst - cd
+    na, nb = float((A ** 2).sum()), float((B ** 2).sum())
+    if scale and na > 1e-18:
+        k = math.sqrt(nb / na)
+        if abs(k - 1.0) > 1e-4:
+            n = s.copy()
+            n.vertices = [[v[0] * k, v[1] * k] for v in s.vertices]
+            P1 = stroke_points(r, n)
+            spread = float(((P1 - P1.mean(0)) ** 2).sum())
+            if spread > 1e-18 and abs(math.sqrt(nb / spread) - 1) > 1e-3:  # correct the scale once
+                k2 = math.sqrt(nb / spread)
+                n.vertices = [[v[0] * k2, v[1] * k2] for v in n.vertices]
+                P1 = stroke_points(r, n)
+            return place_similar(r, n, P1, dst, scale=False)
+    th = math.atan2(float((A[:, 0] * B[:, 1] - A[:, 1] * B[:, 0]).sum()), float((A * B).sum())) if na > 1e-18 else 0.0
+    R = np.array([[math.cos(th), -math.sin(th)], [math.sin(th), math.cos(th)]])
+    anchor = to_m(r, [[s.xt, s.yt]])[0]
     n = s.copy()
-    if abs(scale - 1.0) > 1e-4:
-        n.vertices = [[v[0] * scale, v[1] * scale] for v in s.vertices]
-    # target path in proportions (y, x) for fit_pose
-    tgt = torch.tensor(from_m(r, dst)[:, ::-1].copy(), dtype=torch.float32)
-    out = fit_pose(r, n, tgt, iters=25)
-    out.color = list(s.color)
-    return out
+    (n.xt, n.yt) = from_m(r, (cd + R @ (anchor - cs))[None])[0].tolist()
+    n.a = s.a - th
+    n.color = list(s.color)
+    return n
 
 
 def straight_stroke(r: Renderer, p0: np.ndarray, p1: np.ndarray, z: float, color, sid: str) -> Stroke:
@@ -210,9 +229,12 @@ def fill_strokes(r: Renderer, outline: Sequence[Sequence[float]], style: str = "
     to 85% of the brush's painted width at pressure z, so neighbors just overlap."""
     if style not in STYLES:
         raise ValueError(f"fill style {style!r}: use one of {STYLES}")
-    if spacing_mm is None:
+    if spacing_mm is None:  # the brush width at this pressure, measured once per renderer
         from .fit import painted_width_mm
-        spacing_mm = 0.85 * painted_width_mm(r, z)
+        widths = r.__dict__.setdefault("_painted_width_mm", {})
+        if z not in widths:
+            widths[z] = painted_width_mm(r, z)
+        spacing_mm = 0.85 * widths[z]
     P = to_m(r, outline)
     sp, Lmax = spacing_mm / 1000, max_len_mm / 1000
     rng = np.random.default_rng(seed)
@@ -246,14 +268,21 @@ def fill_strokes(r: Renderer, outline: Sequence[Sequence[float]], style: str = "
             total = seg.sum()
             pieces = max(2, math.ceil(total / Lmax))
             cum = np.concatenate([[0], np.cumsum(seg)])
+            first = None  # pieces of one ring are nearly the same curve: fit the first, place copies
             for i in range(pieces):
                 s0, s1 = total * i / pieces, total * (i + 1) / pieces
-                ss = np.linspace(s0, s1, 12)
+                ss = np.linspace(s0, s1, 32)
                 pts = np.stack([np.interp(ss, cum, ring[:, 0]), np.interp(ss, cum, ring[:, 1])], 1)
-                st = curved_stroke(r, pts, z, _jit(color, rng), f"{prefix}{k}")
-                if st is not None:
-                    out.append(st)
-                    k += 1
+                if first is None:
+                    st = curved_stroke(r, pts[::3], z, _jit(color, rng), f"{prefix}{k}")
+                    if st is None:
+                        continue
+                    first = (st, stroke_points(r, st))
+                else:
+                    st = place_similar(r, first[0], first[1], pts)
+                    st.id, st.color = f"{prefix}{k}", _jit(color, rng)
+                out.append(st)
+                k += 1
     else:  # dabs
         lo, hi = P.min(0), P.max(0)
         need = max(3, int(1.4 * area(P) / (2.5 * sp * sp)))
