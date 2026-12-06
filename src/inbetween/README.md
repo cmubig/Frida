@@ -24,14 +24,17 @@ shortcuts (press `?` in the editor for the full list).
   stroke right away, so what you see is what the robot will paint; a mark too
   complex for one stroke is split into several. Pressure maps to visible
   width: the lightest touch still leaves a mark.
-- **Pen (N)** places points like a vector pen (click = sharp, drag = curve);
-  Enter finishes and the line becomes robot strokes. **Bezier Selection (Q)**
-  outlines an area the same way and selects every stroke it touches. The
-  Selection tool's rectangle also selects every stroke it touches.
+- **Pen (G)** places points like a vector pen (click = sharp, drag = curve);
+  Enter finishes and the line becomes robot strokes (in Objects: a shape).
+- **Selection (V)** is the one selection tool, in both views, and works like the
+  transform tool in ToonSquid / the Selection tool in After Effects: click, Shift+click,
+  drag from empty space for the dashed rectangle (it selects everything it touches),
+  Alt+drag for a lasso; drag moves (Alt: a copy); the box scales (Shift / Alt) and the
+  round handle under it turns; double-click goes into the points (tangent handles on
+  shapes, the 4 corners and curve handles on a stroke), Esc comes back.
 - **F6 Insert Keyframe** copies the current drawing. Reshape it with
-  **Selection (V)** (move; the round handle rotates) and **Subselection (A)** (squares move corners; round handles along the edges set
-  how wide each corner's curve is, both mirrored)
-  (drag corner points). Strokes keep their identity, so in-betweening knows
+  **Selection (V)**; double-click a stroke for its points (squares move corners; round
+  handles along the edges set how wide each corner's curve is, both mirrored). Strokes keep their identity, so in-betweening knows
   what moves where.
 - **F7 Insert Blank Keyframe** starts empty with onion skin on. Redraw strokes
   over their ghosts. Each traced stroke replaces the ghost it was drawn over:
@@ -47,17 +50,19 @@ shortcuts (press `?` in the editor for the full list).
   remove frames to change timing, as in Animate. A keyframe inserted inside a
   span (F6 / F7) splits it, and both halves keep its ease.
 - **Objects | Strokes views** (switch in the stage bar). *Objects* (the default for a
-  new document) works like ToonSquid / After Effects: draw filled shapes with Ellipse (E)
-  or Polygon (G) and lines with the Brush (B, the pen path is recorded); Selection (V)
-  moves a shape or drags its points. Editing a shape on any frame makes that frame one of
+  new document) works like ToonSquid / After Effects: draw filled shapes with Ellipse / Rectangle (Q, press
+  again to switch) or the Pen (G), and lines with the Brush (B, the pen path is recorded).
+  Shapes are Bezier paths: in the points, every anchor has tangent handles (Alt breaks a
+  pair, Alt+click switches corner / smooth, double-click the outline adds a point). Editing a shape on any frame makes that frame one of
   its keys (blue squares in the timeline); frames between are tweened with the span's ease
   or spacing chart. **Convert to strokes** turns a shape into brush strokes attached to it
   (`shapes.py`): a fill as Hatching, Contour rings or Dabs, a line split into robot strokes
   where one stroke can't follow it. *Strokes* shows them on every frame, placed from the
   shapes, with the same stroke ids throughout. When a fill shrinks its strokes either
   shrink or drop out; *Automatic* shrinks hatching and rings (a missing stroke leaves a
-  stripe) and drops dabs. Drag a stroke in the Strokes view, [ ] to turn it, - = to scale
-  it: the change is an offset that applies on every frame. Export includes these strokes.
+  stripe) and drops dabs. Edit strokes in the Strokes view (move, box, [ ] turn, - = scale): the
+  edit is stored relative to the shape as it was when converted (`bind`), so the shape
+  stays fully editable on every key and the whole mass, edited strokes included, follows. Export includes these strokes.
   A file with robot strokes and no shapes opens in the Strokes view, where the older
   stroke tools work as before.
 - **Layers** (left of the timeline): **+ New Layer** at the bottom adds one above the

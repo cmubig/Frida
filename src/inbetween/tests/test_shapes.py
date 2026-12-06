@@ -49,12 +49,33 @@ def test_fill_follows_shape_shrink_vs_drop(r):
     dabs = convert(r, Shape("d", "fill", {0: a, 8: b}, style="dabs"))
     n0, n8 = len(strokes_at(r, dabs, 0)), len(strokes_at(r, dabs, 8))
     assert n0 == len(dabs.strokes) and n8 == pytest.approx(0.48 * n0, abs=2)
-    sid = hatch.strokes[0].id
-    moved = strokes_at(r, hatch, 8, offsets={sid: {"dx": 0.05}})
-    base = {s.id: s for s in s8}
-    got = next(s for s in moved if s.id == sid)
-    d = stroke_points(r, got).mean(0) - stroke_points(r, base[sid]).mean(0)
-    assert np.allclose(d, to_m(r, [[0.05, 0]])[0], atol=5e-4)
+
+
+def test_edits_and_key_changes_keep_the_mass_together(r):
+    """A stroke edit is stored at rest and deforms with the shape: on a frame where the shape
+    is twice as big, a 0.02 move shows as 0.04. The rest outline is the outline at conversion,
+    so editing the FIRST key afterwards moves every stroke (it used to leave them behind)."""
+    from inbetween.shapes import to_m
+    a = ellipse(0.3, 0.4, 0.08, 0.1, 16)
+    big = [[0.3 + (x - 0.3) * 2, 0.4 + (y - 0.4) * 2] for x, y in a]
+    sh = Shape("h", "fill", {0: a, 8: big}, style="hatch", bind=a)
+    plain = convert(r, sh)
+    sid = plain.strokes[len(plain.strokes) // 2].id
+    edited = convert(r, sh, [s.copy() for s in plain.strokes], offsets={sid: {"dx": 0.02}})
+    for f, k in ((0, 1.0), (8, 2.0)):
+        p0 = next(s for s in strokes_at(r, plain, f) if s.id == sid)
+        p1 = next(s for s in strokes_at(r, edited, f) if s.id == sid)
+        d = stroke_points(r, p1).mean(0) - stroke_points(r, p0).mean(0)
+        assert np.allclose(d, to_m(r, [[0.02 * k, 0]])[0], atol=6e-4), (f, d)
+        others0 = [s for s in strokes_at(r, plain, f) if s.id != sid]
+        others1 = [s for s in strokes_at(r, edited, f) if s.id != sid]
+        assert all(abs(x.xt - y.xt) < 1e-9 and abs(x.yt - y.yt) < 1e-9 for x, y in zip(others0, others1))
+    # move the first key after converting: same binding (bind unchanged), strokes follow
+    moved = Shape("h", "fill", {0: [[x + 0.3, y + 0.1] for x, y in a], 8: big}, style="hatch", bind=a)
+    edited.shape = moved
+    c0 = np.mean([stroke_points(r, s).mean(0) for s in strokes_at(r, plain, 0)], 0)
+    c1 = np.mean([stroke_points(r, s).mean(0) for s in strokes_at(r, edited, 0)], 0)
+    assert np.allclose(c1 - c0, to_m(r, [[0.3, 0.1]])[0], atol=1.5e-3)
 
 
 def test_line_strokes_stay_on_their_stretch(r):

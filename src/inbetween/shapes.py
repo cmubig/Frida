@@ -32,8 +32,10 @@ ranks strokes once in farthest-point order (an even spread survives at any count
 stroke on the edge of the count is drawn off partially (shortened), so strokes leave one
 at a time instead of popping.
 
-Stroke edits made in the stroke view are offsets from the attached placement (move, turn,
-scale about the stroke's centre), applied on every frame.
+Stroke edits made in the stroke view (move, turn, scale about the stroke's centre) are
+stored in the rest space and applied before attaching (see `convert`), so an edited stroke
+stays part of the mass. The rest outline (`bind`) is the outline at conversion time, not a
+key: editing any key, the first included, moves the strokes.
 """
 
 from __future__ import annotations
@@ -328,6 +330,10 @@ class Shape:
     spacing_mm: Optional[float] = None
     angle_deg: float = 30.0
     shrink: str = "auto"                        # "auto" | "drop" | "shrink"
+    bind: Optional[List[List[float]]] = None    # outline the strokes were made on (default: first key)
+
+    def rest(self) -> List[List[float]]:
+        return self.bind if self.bind else self.keys[min(self.keys)]
 
     def shrink_mode(self) -> str:
         """auto: patterned fills (hatch, contour) shrink, since a missing stroke leaves a
@@ -361,12 +367,13 @@ class Shape:
         keys = {int(k): [[float(x), float(y)] for x, y in v] for k, v in d["keys"].items()}
         if not keys:
             raise ValueError(f"shape {d.get('id')!r} has no keys")
-        n = {len(v) for v in keys.values()}
+        bind = [[float(x), float(y)] for x, y in d["bind"]] if d.get("bind") else None
+        n = {len(v) for v in keys.values()} | ({len(bind)} if bind else set())
         if len(n) != 1:
             raise ValueError(f"shape {d.get('id')!r}: every key needs the same number of points, got {sorted(n)}")
         return Shape(id=str(d["id"]), kind=d.get("kind", "fill"), keys=keys, color=list(d.get("color", [0.9, 0.4, 0.1])),
                      style=d.get("style", "hatch"), spacing_mm=d.get("spacing_mm"), angle_deg=float(d.get("angle_deg", 30.0)),
-                     shrink=d.get("shrink", "auto"))
+                     shrink=d.get("shrink", "auto"), bind=bind)
 
 
 @dataclass
@@ -380,16 +387,21 @@ class Bound:
     ref_area: float = 0.0
 
 
-def convert(r: Renderer, shape: Shape, strokes: Optional[List[Stroke]] = None, seed: int = 0) -> Bound:
-    """Make (or take) the shape's strokes at its first key and attach them to it."""
-    ref = min(shape.keys)
-    pts = shape.keys[ref]
+def convert(r: Renderer, shape: Shape, strokes: Optional[List[Stroke]] = None, seed: int = 0,
+            offsets: Optional[Dict[str, dict]] = None) -> Bound:
+    """Make (or take) the shape's strokes on its rest outline (`bind`, else its first key) and
+    attach them to it. `offsets` are the artist's stroke edits, applied to the strokes at rest
+    BEFORE attaching: an edited stroke is part of the mass and deforms with the shape like
+    every other stroke, on every frame, whichever key is edited later."""
+    pts = shape.rest()
     if strokes is None:
         if shape.kind == "fill":
             strokes = fill_strokes(r, pts, shape.style, shape.color, shape.spacing_mm, angle_deg=shape.angle_deg,
                                    prefix=f"{shape.id}.", seed=seed)
         else:
             strokes = line_strokes(r, pts, shape.color, prefix=f"{shape.id}.")
+    if offsets:
+        strokes = [apply_offset(r, st, offsets[st.id]) if st.id in offsets else st for st in strokes]
     P = to_m(r, pts)
     rest = [stroke_points(r, s) for s in strokes]
     if shape.kind == "fill":
@@ -403,8 +415,7 @@ def convert(r: Renderer, shape: Shape, strokes: Optional[List[Stroke]] = None, s
     return Bound(shape, strokes, coords, rest, list(range(len(strokes))), 0.0)
 
 
-def strokes_at(r: Renderer, b: Bound, f: float, ease=None, offsets: Optional[Dict[str, dict]] = None,
-               timing: Optional[dict] = None) -> List[Stroke]:
+def strokes_at(r: Renderer, b: Bound, f: float, ease=None, timing: Optional[dict] = None) -> List[Stroke]:
     """The bound strokes placed on the shape at frame f (dropped strokes omitted)."""
     P = to_m(r, b.shape.at(f, ease, timing))
     n = len(b.strokes)
@@ -423,10 +434,7 @@ def strokes_at(r: Renderer, b: Bound, f: float, ease=None, offsets: Optional[Dic
             dst = np.stack([np.interp(idx, np.arange(32), dst[:, k]) for k in range(2)], 1)
             s = shorten(s, part)
             src = stroke_points(r, s)
-        n_s = place_similar(r, s, src, dst)
-        if offsets and s.id in offsets:
-            n_s = apply_offset(r, n_s, offsets[s.id])
-        out.append(n_s)
+        out.append(place_similar(r, s, src, dst))
     return out
 
 
@@ -439,8 +447,8 @@ def shorten(s: Stroke, part: float) -> Stroke:
 
 
 def apply_offset(r: Renderer, s: Stroke, off: dict) -> Stroke:
-    """An artist's stroke-view edit: move (dx, dy proportions), turn (da rad, + = clockwise on
-    screen) and scale about the stroke's centre."""
+    """An artist's stroke-view edit, in the rest space: move (dx, dy proportions), turn (da rad,
+    + = clockwise on screen) and scale about the stroke's centre."""
     P = stroke_points(r, s)
     c = P.mean(0)
     th, k = float(off.get("da", 0.0)), float(off.get("scale", 1.0))

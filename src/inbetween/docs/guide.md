@@ -68,15 +68,13 @@ rectangle **touches** is selected, even if only part of it is inside.
 
 ![Dragging a selection rectangle](img/03-marquee.png)
 
-**Bezier Selection (Q).** To pick strokes out of a tangle, outline an area
-the same way as with the Pen: click for sharp points, drag for curves. Click
-the first point or press **Enter** to close the outline; every stroke it
-touches is selected. Hold **Shift** on the first click to add to the current
-selection. Nothing is drawn or painted.
+**Lasso (Alt+drag).** To pick strokes out of a tangle, hold **Alt** and drag
+around them with the Selection tool; every stroke the outline touches is
+selected. Hold **Shift** as well to add to the current selection.
 
-![Pen line being placed and the strokes it became (top); a Bezier selection outline and its result (bottom)](img/03b-pen-and-bezier-selection.png)
+![Pen line being placed and the strokes it became (top); an outlined selection and its result (bottom)](img/03b-pen-and-bezier-selection.png)
 
-Drag the selection to move it; drag the round handle above it to rotate.
+Drag the selection to move it; drag the round handle to rotate. In the Objects view the selection has a box: its squares scale (Shift keeps proportions, Alt scales from the centre) and the round handle under it turns (Shift: steps of 15 degrees).
 
 ![Selected strokes with the rotate handle](img/04-selected.png)
 
@@ -87,11 +85,11 @@ copied, the editor knows which stroke is which, so it can in-between them.
 
 ![F6 at frame 9, the ball moved; frame 1 shows as a blue ghost](img/05-f6-keyframe.png)
 
-**Step 5. Reshape with the Subselection tool (A).** Every stroke has exactly 4
-corner points; drag them to bend the stroke. The pressure and roundness sliders
+**Step 5. Reshape: double-click a stroke.** Every stroke has exactly 4
+corner points; drag them to bend the stroke. **Esc** goes back to selecting. The pressure and roundness sliders
 are in Properties.
 
-![Subselection: the 4 corner points of one stroke](img/06-subselection.png)
+![The 4 corner points of one stroke](img/06-subselection.png)
 
 **Curve handles.** Each of the two middle corners also has two round handles,
 where its curve meets the edges on either side. Drag either one along its edge:
@@ -327,11 +325,12 @@ Press **?** in the editor for this list.
 
 | Key | Does |
 |---|---|
-| **V** | Selection tool: click, or drag a rectangle to select every stroke it touches (Shift adds), drag to move, round handle rotates |
-| **A** | Subselection tool: drag a stroke's 4 corner points (squares), or a round curve handle along its edge for a wider or tighter corner |
+| **V** | Selection tool (the only one): click, Shift+click, drag a rectangle from empty space (selects everything it touches), Alt+drag a lasso; drag to move (Alt: copy); box handles scale, round handle rotates; arrows nudge |
+| **Double-click** | Into the points: a shape's anchors and tangent handles (Alt breaks a pair, Alt+click: corner / smooth, double-click the outline adds a point, Del removes), or a stroke's 4 corners and curve handles. Esc goes back |
 | **B** | Brush tool (pressure sets width) |
-| **N** | Pen tool: click = sharp point, drag = curve (Alt breaks the handles); click the first point to close, Enter or double-click finishes, Backspace removes the last point, Esc cancels |
-| **Q** | Bezier Selection: outline an area like the Pen; every stroke it touches is selected (Shift adds) |
+| **G** | Pen tool: click = sharp point, drag = curve (Alt breaks the handles); click the first point to close, Enter or double-click finishes, Backspace removes the last point, Esc cancels |
+| **Q** | Shape tools: Ellipse, press again for Rectangle (Shift: circle / square, Alt: from the centre) |
+| **Ctrl+D** | Duplicate the selected shapes |
 | **Alt+click a ghost** | Brush: choose which ghost the next stroke replaces |
 | **M** | Motion Path tool: click strokes (Shift adds), then drag the path they travel |
 | **L** | Link mode: click a stroke, then the ghost it continues; repeat (Esc leaves) |
@@ -364,7 +363,7 @@ Press **?** in the editor for this list.
 ## What the robot can't do
 
 **4 corners per stroke.** Every robot stroke is a line through 4 corner points
-with rounded corners (Subselection shows them, page 1, step 5). That is enough
+with rounded corners (double-click a stroke to see them, page 1, step 5). That is enough
 for an arc, an S-curve or a hook, not for a loop or a zigzag.
 
 **Marks are split automatically.** A mark one stroke can't follow within 1 mm,

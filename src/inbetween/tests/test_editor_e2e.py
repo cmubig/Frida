@@ -824,7 +824,7 @@ def test_pen_tool_draws_fitted_strokes(server):
             browser, pg, errors, scr = _editor(p, server)
         except Exception as e:
             pytest.skip(f"no Chromium: {e}")
-        pg.keyboard.press("n")
+        pg.keyboard.press("g")
         assert pg.evaluate("S.ui.tool") == "pen"
         pg.mouse.click(*scr(0.2, 0.6))                  # sharp start
         x, y = scr(0.4, 0.3)                            # smooth middle: drag out a handle
@@ -866,19 +866,26 @@ def test_bezier_selection_selects_touched_strokes(server):
                 vertices: [[0, 0], [0.02, 0], [0.04, 0], [0.06, 0]], kappa: [0.5, 0.5], z: [0.6, 0.6, 0.6, 0.6]});
             S.doc.keys[0].strokes.push(mk('s1', 0.2, 0.3), mk('s2', 0.2, 0.6), mk('s3', 0.6, 0.3)); renderAll();
         }""")
-        pg.keyboard.press("q")
-        # an outline around the left half of s1 only (touching is enough)
-        for q in [(0.15, 0.25), (0.25, 0.25), (0.25, 0.35)]:
-            pg.mouse.click(*scr(*q))
-        x, y = scr(0.15, 0.35)
-        pg.mouse.move(x, y); pg.mouse.down(); pg.mouse.move(x - 20, y + 10, steps=3); pg.mouse.up()
-        pg.mouse.click(*scr(0.15, 0.25))                # click the first point: closes and selects
+        # the lasso is the Selection tool's Alt+drag (there is no second selection tool)
+        assert pg.locator('.tool[data-tool="bezsel"], .tool[data-tool="subselection"]').count() == 0
+        pg.keyboard.press("v")
+
+        def lasso(pts, shift=False):
+            pg.keyboard.down("Alt")
+            if shift:
+                pg.keyboard.down("Shift")
+            pg.mouse.move(*scr(*pts[0])); pg.mouse.down()
+            for q in pts[1:]:
+                pg.mouse.move(*scr(*q), steps=4)
+            pg.mouse.up()
+            pg.keyboard.up("Alt")
+            if shift:
+                pg.keyboard.up("Shift")
+
+        # a triangle over the left half of s1 only (touching is enough)
+        lasso([(0.15, 0.25), (0.25, 0.25), (0.2, 0.36), (0.15, 0.26)])
         assert sorted(pg.evaluate("[...S.ui.sel]")) == ["s1"]
-        # Shift on the first click adds; Enter closes
-        pg.keyboard.down("Shift"); pg.mouse.click(*scr(0.55, 0.2)); pg.keyboard.up("Shift")
-        for q in [(0.9, 0.2), (0.9, 0.4), (0.55, 0.4)]:
-            pg.mouse.click(*scr(*q))
-        pg.keyboard.press("Enter")
+        lasso([(0.55, 0.2), (0.9, 0.2), (0.9, 0.4), (0.55, 0.4)], shift=True)   # Shift adds
         assert sorted(pg.evaluate("[...S.ui.sel]")) == ["s1", "s3"]
         assert pg.evaluate("S.doc.keys[0].strokes.length") == 3   # selecting never draws
         assert errors == []
@@ -1096,7 +1103,7 @@ def test_objects_and_strokes_views(server):
             pg.mouse.up()
 
         assert pg.evaluate("S.ui.view") == "objects"
-        pg.keyboard.press("e")
+        pg.evaluate("setTool('ellipse')")
         drag([(0.15, 0.4), (0.3, 0.6)])                         # ellipse
         pg.keyboard.press("b")
         drag([(0.5 + 0.015 * i, 0.2 - 0.04 * math.sin(i * 0.9)) for i in range(20)])  # wavy line
@@ -1107,7 +1114,9 @@ def test_objects_and_strokes_views(server):
         pg.evaluate("goto(8)")
         pg.keyboard.press("v")
         drag([(0.22, 0.5), (0.52, 0.7)])
-        top = pg.evaluate("toScreen(shapeAt(S.doc.shapes[0], 8)[6])")  # a point near the top
+        pg.mouse.dblclick(*scr(0.52, 0.7))                        # into its points
+        assert pg.evaluate("S.ui.pointMode") == "sh1"
+        top = pg.evaluate("toScreen(shapeAt(S.doc.shapes[0], 8)[1])")
         pg.mouse.move(st["x"] + top[0], st["y"] + top[1]); pg.mouse.down()
         pg.mouse.move(st["x"] + top[0], st["y"] + top[1] + 30, steps=4); pg.mouse.up()
         sh = pg.evaluate("S.doc.shapes[0]")
@@ -1116,7 +1125,8 @@ def test_objects_and_strokes_views(server):
         a0, a8 = np.array(sh["keys"]["0"]), np.array(sh["keys"]["8"])
         assert np.allclose(mid, (a0 + a8) / 2, atol=1e-6)        # tweened halfway (no ease set)
         # convert both shapes to strokes
-        pg.evaluate("S.ui.shapeSel = null; renderAll()")
+        pg.keyboard.press("Escape"); pg.keyboard.press("Escape")
+        assert pg.evaluate("S.ui.pointMode === null && S.ui.shapeSels.size === 0")
         pg.click('[data-obj="convertall"]')
         pg.wait_for_function("S.doc.shapes.every(s => (S.doc.shape_strokes[s.id] || []).length)", timeout=240000)
         n_ball = len(pg.evaluate("S.doc.shape_strokes.sh1"))
@@ -1178,11 +1188,11 @@ def test_layers(server):
             pg.mouse.up()
 
         assert pg.locator("#tllayers [data-layer]").count() == 1
-        pg.keyboard.press("e")
+        pg.evaluate("setTool('ellipse')")
         drag([(0.1, 0.3), (0.3, 0.6)])                      # back: on Layer 1
         pg.click("#tllayers .addlayer")
         assert [l["name"] for l in pg.evaluate("S.doc.layers")] == ["Layer 2", "Layer 1"]  # new one on top
-        pg.keyboard.press("e")
+        pg.evaluate("setTool('ellipse')")
         drag([(0.2, 0.35), (0.4, 0.65)])                    # front: on Layer 2, overlapping
         assert [s["layer"] for s in pg.evaluate("S.doc.shapes")] == ["L1", "L2"]
         # rename by double-click
@@ -1190,7 +1200,8 @@ def test_layers(server):
         pg.keyboard.press("Control+a"); pg.keyboard.type("Ball"); pg.keyboard.press("Enter")
         assert pg.evaluate("S.doc.layers[0].name") == "Ball"
         # convert; the front layer's strokes come after the back layer's (painted last)
-        pg.evaluate("S.ui.shapeSel = null; renderAll()")
+        pg.keyboard.press("Escape"); pg.keyboard.press("Escape")
+        assert pg.evaluate("S.ui.pointMode === null && S.ui.shapeSels.size === 0")
         pg.click('[data-obj="convertall"]')
         pg.wait_for_function("S.doc.shapes.every(s => (S.doc.shape_strokes[s.id] || []).length)", timeout=240000)
         pg.click('[data-view="strokes"]')
@@ -1217,7 +1228,7 @@ def test_layers(server):
         pg.locator('#tllayers [data-layer="L2"] .lname').click()
         before = pg.evaluate("JSON.stringify(S.doc.shapes)")
         drag([(0.38, 0.5), (0.5, 0.6)])
-        pg.keyboard.press("e")
+        pg.evaluate("setTool('ellipse')")
         drag([(0.6, 0.2), (0.7, 0.3)])
         assert pg.evaluate("JSON.stringify(S.doc.shapes)") == before
         # delete a layer (and its shapes); undo brings both back

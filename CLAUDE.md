@@ -55,8 +55,12 @@ Ours, `src/inbetween/` (see its README.md; run commands from `src/`):
   (fill: hatch / contour / dabs; line: `fit_mark` pieces) ATTACHED to it (fill: mean value
   coordinates; line: position along the line), placed per frame by a similarity fit
   (pressure unchanged), same ids on every frame. Shrinking fills: "auto" shrinks hatch /
-  contour, drops dabs (tested: dropping leaves stripes in hatching). Stroke-view edits are
-  offsets applied on every frame. `shapes_demo.py` renders a squash + cloud demo.
+  contour, drops dabs (tested: dropping leaves stripes in hatching). One Selection tool in both views
+  (`objectsPointerDown/Move/Up`: marquee from empty space, Alt lasso, transform box, point
+  mode on double-click with Bezier tangent handles `hs`, same anchor count on every key).
+  `Shape.bind` = outline when converted: strokes and stroke edits (`stroke_offsets`, in
+  rest space) are bound to it, so every key, the first too, moves the mass. Tests:
+  `tests/test_tools_e2e.py`. `shapes_demo.py` renders a squash + cloud demo.
   Layers (`layers`, front first; `renderLayerList` beside the timeline rows, row 0 = drawn
   strokes): shapes carry `layer`; hidden layers are not drawn, picked or exported; locked
   ones not edited; stroke paint order = back layer first (`fetchShapeFrames`).
@@ -96,13 +100,13 @@ Ours, `src/inbetween/` (see its README.md; run commands from `src/`):
   (`linkClick`: stroke, then ghost; one undo step per link); `linkState` = unlinked strokes /
   ghosts without partner (red with onion skin) and the "n of m linked" count. `editor/geometry.js`
   must stay identical in behavior to FRIDA's path math (tested by `test_editor_geometry.py`).
-  Curve handles (Subselection): `Geo.cornerHandles` exposes each corner's fillet tangent length
+  Curve handles (double-click a drawn stroke; `tool()` then reports "subselection"): `Geo.cornerHandles` exposes each corner's fillet tangent length
   (`filletLayout`, shared with `expandStroke`); dragging sets kappa (smallest value reaching that
   length). Handles always mirror: a FRIDA corner is a circular arc, one value. Note FRIDA's
   calibration scales stroke-local x and y differently on paper (x_m vs y_m, ~8%).
-  Pen (N) and Bezier Selection (Q) share one path engine (`S.ui.bez`, anchors in canvas
+  Pen (G; `b.mode` "pen" or "shape") uses one path engine (`S.ui.bez`, anchors in canvas
   proportions); the Pen samples the path and sends it through `finishBrush` (same fitting,
-  splitting, tracing links). Rectangle and Bezier selection use `strokesInPolygon`: a stroke is
+  splitting, tracing links). The rectangle and the Alt lasso use `strokesInPolygon`: a stroke is
   selected if any part is inside or it crosses the outline.
   Reference layer (`S.ref`, File > Import Reference Frames, R): animator's PNGs or a video under
   the drawing for tracing; never in the document, exports or paintings. Drag and drop anywhere on the window

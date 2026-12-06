@@ -182,18 +182,22 @@ def make_handler(state: State):
                     if not made:
                         continue
                     shape = Shape.from_dict(d)
-                    key = json.dumps([d, made], sort_keys=True)
+                    offs = {st["id"]: req["offsets"][st["id"]] for st in made if st["id"] in req.get("offsets", {})}
+                    rest = {k: d.get(k) for k in ("id", "kind", "bind", "shrink", "style")}  # what the binding depends on
+                    if not d.get("bind"):
+                        rest["first"] = d["keys"][min(d["keys"], key=int)]
+                    key = json.dumps([rest, made, offs], sort_keys=True)
                     b = state.bound_cache.get(key)
                     if b is None:
-                        b = convert(r, shape, [Stroke.from_dict(x) for x in made])
-                        state.bound_cache = {key: b, **{k: v for k, v in list(state.bound_cache.items())[-30:]}}
+                        b = convert(r, shape, [Stroke.from_dict(x) for x in made], offsets=offs)
+                        state.bound_cache = {**dict(list(state.bound_cache.items())[-40:]), key: b}
+                    b.shape = shape  # same binding, current keys
                     ks = sorted(shape.keys)
                     done = {}  # before its first key / after its last the shape holds: place once
                     for f in frames:
                         fe = min(max(f, ks[0]), ks[-1])
                         if fe not in done:
-                            done[fe] = [st.to_dict() for st in strokes_at(r, b, fe, offsets=req.get("offsets", {}),
-                                                                           timing=req.get("timing", {}))]
+                            done[fe] = [st.to_dict() for st in strokes_at(r, b, fe, timing=req.get("timing", {}))]
                         frames[f] += done[fe]
                 return {"frames": {str(f): v for f, v in frames.items()}}
             if self.path == "/api/interpret":  # markup -> motion units by a language model (notation.py)

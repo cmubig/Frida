@@ -276,7 +276,7 @@ function render() {
   }
   // selection
   for (const s of c.strokes) if (S.ui.sel.has(s.id)) drawSelection(s);
-  if (S.ui.sel.size && (S.ui.tool === "selection")) drawRotateHandle(c.strokes.filter((s) => S.ui.sel.has(s.id)));
+  if (S.ui.sel.size && (tool() === "selection")) drawRotateHandle(c.strokes.filter((s) => S.ui.sel.has(s.id)));
   drawMotionPaths(f);
   // selection rectangle
   if (drag && drag.kind === "marquee") {
@@ -789,7 +789,7 @@ function drawSelection(s) {
   const pts = strokeScreenPath(s);
   ctx.save(); ctx.strokeStyle = "#2d8ceb"; ctx.lineWidth = 1.2;
   ctx.beginPath(); pts.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]))); ctx.stroke();
-  if (S.ui.tool === "subselection") {
+  if (tool() === "subselection") {
     const V = Geo.toCanvas(s.vertices, s, S.cfg).map(toScreen);
     ctx.setLineDash([3, 3]); ctx.strokeStyle = "rgba(45,140,235,.6)";
     ctx.beginPath(); V.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1]))); ctx.stroke();
@@ -1208,7 +1208,9 @@ function drawMarkup() {
 
 // ----------------------------------------------------------- pointer ---
 let drag = null, pendingFit = null;
-function tool() { return S.ui.spaceHand ? "hand" : S.ui.tool; }
+// The tool in effect. The one Selection tool goes into a drawn stroke's points on a
+// double-click (S.ui.strokePts): the corner-point editing formerly on a second tool.
+function tool() { return S.ui.spaceHand ? "hand" : S.ui.tool === "selection" && S.ui.strokePts ? "subselection" : S.ui.tool; }
 
 cv.addEventListener("pointerdown", (e) => {
   if (S.ui.playing) stop();
@@ -1307,12 +1309,12 @@ cv.addEventListener("pointermove", (e) => {
   lastPointer = [e.offsetX, e.offsetY];
   const x = e.offsetX, y = e.offsetY;
   if (!drag) {
-    cv.style.cursor = { hand: "grab", zoom: "zoom-in", brush: "crosshair", motion: "crosshair", link: "pointer", pen: "crosshair", bezsel: "crosshair", ellipse: "crosshair", polygon: "crosshair" }[tool()] || "default";
+    cv.style.cursor = (typeof objectsHover === "function" && !S.ui.spaceHand && objectsHover(x, y)) ||
+      { hand: "grab", zoom: "zoom-in", brush: "crosshair", motion: "crosshair", link: "pointer", pen: "crosshair", bezsel: "crosshair" }[tool()] || "default";
     if (S.ui.bez) { S.ui.bez.hover = toProp(x, y); render(); }
-    if (S.ui.polyDraft) render();
     return;
   }
-  if (drag.kind.startsWith("obj")) { objectsPointerMove(x, y); return; }
+  if (drag.kind.startsWith("obj")) { drag.x1 = x; drag.y1 = y; objectsPointerMove(x, y, e); return; }
   if (drag.kind === "bezanchor") { bezDrag(x, y, e); return; }
   if (drag.kind === "spacing") { dragSpacing(x, y); return; }
   if (drag.kind === "pan") { S.view.ox = drag.ox + x - drag.x; S.view.oy = drag.oy + y - drag.y; S.view.fit = false; render(); return; }
@@ -1376,7 +1378,7 @@ cv.addEventListener("pointermove", (e) => {
 cv.addEventListener("pointerup", async (e) => {
   const d = drag; drag = null;
   if (!d) return;
-  if (d.kind.startsWith("obj")) { objectsPointerUp(d); return; }
+  if (d.kind.startsWith("obj")) { objectsPointerUp(d, e); return; }
   if (d.kind === "brush") await finishBrush(d.pts);
   if (d.kind === "mark" && d.pts.length >= 3) { S.ui.marks.push({ span: d.span, pts: d.pts }); planMotion(); }
   if (d.kind === "spacing" && d.moved) { changed(); toast("Spacing changed. Create In-betweens (Ctrl+Enter) to apply it."); }
@@ -1388,7 +1390,8 @@ cv.addEventListener("pointerup", async (e) => {
 });
 
 cv.addEventListener("dblclick", (e) => {
-  if (S.ui.bez && (tool() === "pen" || tool() === "bezsel")) { e.preventDefault(); bezFinish(false); }
+  if (S.ui.bez && (tool() === "pen" || tool() === "bezsel")) { e.preventDefault(); bezFinish(false); return; }
+  if (typeof objectsDblClick === "function" && objectsDblClick(e.offsetX, e.offsetY)) { e.preventDefault(); return; }
   if (tool() === "markup") { e.preventDefault(); S.ui.marks = S.ui.marks.filter((m) => m.pts.length >= 3); startNote(e.offsetX, e.offsetY); }
 });
 
@@ -1480,6 +1483,12 @@ async function bezFinish(closed) {
     renderAll(); return;
   }
   if (b.anchors.length < 2) { toast("Pen: place at least 2 points."); renderAll(); return; }
+  if (b.mode === "shape") { // Objects view: the path becomes a shape, its anchors and handles kept
+    if (closed && b.anchors.length < 3) { toast("Pen: a closed shape needs at least 3 points."); renderAll(); return; }
+    const rel = (a, h) => (h ? [h[0] - a.p[0], h[1] - a.p[1]] : [0, 0]);
+    newShape(closed ? "fill" : "line", b.anchors.map((a) => a.p), b.anchors.map((a) => [...rel(a, a.hin), ...rel(a, a.hout)]));
+    return;
+  }
   const pts = bezSample(b, closed);
   if (closed) pts.push(pts[0]);
   await finishBrush(pts.map((p) => [p[0], p[1], 0.5]));
@@ -1761,7 +1770,7 @@ const cmds = {
     S.doc.keys.push({ frame: f, strokes: clone(c.strokes) });
     S.doc.edits = S.doc.edits.filter((e) => e.frame !== f);
     sortKeys(); grow(f); changed(); renderAll();
-    toast("Keyframe: reshape strokes with the Selection (V) and Subselection (A) tools.");
+    toast("Keyframe: reshape strokes with the Selection tool (V); double-click a stroke for its points.");
   },
   insertBlankKeyframe() { // F7: empty keyframe, trace over the onion skin
     const f = S.ui.frame; if (keyAt(f)) return toast("Already a keyframe.");
@@ -1795,7 +1804,16 @@ function shiftTiming(timing, f, d) {
   return out;
 }
 function grow(f) { S.doc.editor.length = Math.max(S.doc.editor.length, f + 1); }
-function afterHistory() { S.ui.sel.clear(); S.ui.linkFirst = null; markStale(); S.ui.frame = Math.min(S.ui.frame, lastFrame()); renderAll(); }
+function afterHistory() {
+  S.ui.sel.clear(); S.ui.linkFirst = null; markStale(); S.ui.frame = Math.min(S.ui.frame, lastFrame());
+  if (typeof invalidateShapes === "function") { // shapes, their strokes and stroke edits changed with the document
+    invalidateShapes();
+    S.ui.shapeSels = new Set([...S.ui.shapeSels].filter((id) => (S.doc.shapes || []).some((sh) => sh.id === id)));
+    if (S.ui.pointMode && !S.ui.shapeSels.has(S.ui.pointMode)) S.ui.pointMode = null;
+    S.ui.ptSel = new Set();
+  }
+  renderAll();
+}
 function resetDoc(doc) {
   S.doc = doc; S.gen = { frames: {}, stale: true, method: null, metrics: null };
   S.hist = { undo: [], redo: [] }; S.ui.sel.clear(); S.ui.frame = keys()[0]?.frame || 0;
@@ -2041,7 +2059,8 @@ function showContext(x, y, items) {
 }
 
 // ------------------------------------------------------------ keyboard ---
-const TOOLKEYS = { e: "ellipse", g: "polygon", v: "selection", a: "subselection", b: "brush", n: "pen", q: "bezsel", m: "motion", k: "markup", l: "link", h: "hand", z: "zoom" };
+// As in After Effects: V selection, G pen, Q shapes (again: next shape, see objectsKey), H hand, Z zoom.
+const TOOLKEYS = { v: "selection", g: "pen", b: "brush", m: "motion", k: "markup", l: "link", h: "hand", z: "zoom" };
 document.addEventListener("keydown", (e) => {
   if (e.target.closest("input, select, textarea")) return;
   if (typeof objectsKey === "function" && objectsKey(e)) return;
@@ -2092,9 +2111,10 @@ document.addEventListener("keyup", (e) => { if (e.key === " ") S.ui.spaceHand = 
 function setTool(t) {
   // leaving the Pen with a path in progress keeps the line; an unfinished selection outline is dropped
   if (S.ui.bez && S.ui.tool !== t) {
-    if (S.ui.bez.mode === "pen" && S.ui.bez.anchors.length >= 2) bezFinish(false); else S.ui.bez = null;
+    if (S.ui.bez.mode !== "select" && S.ui.bez.anchors.length >= 2) bezFinish(false); else S.ui.bez = null;
   }
   S.ui.tool = t; S.ui.picking = null; S.ui.linkFirst = null;
+  if (typeof objectsToolChanged === "function") objectsToolChanged(t);
   if (t === "link") {
     S.ui.onion = true; S.ui.preview = false; S.ui.sel.clear();
     if (!keyAt(S.ui.frame) || !prevKey(S.ui.frame)) toast("Link mode: go to a keyframe that has a keyframe before it.");
@@ -2164,7 +2184,7 @@ function strokeProps(s, c) {
     <div class="pinfo">Below ${pct(S.cfg.visible_z_min)} this ${S.cfg.ink ? "marker" : "brush"} leaves no mark (dashed outline on stage).</div></div>
   <div class="psec"><h4>Shape</h4>
     ${slider("k0", "Corner 1 round", s.kappa[0], 0, 1, 0.01, pct)}${slider("k1", "Corner 2 round", s.kappa[1], 0, 1, 0.01, pct)}
-    <div class="pinfo">Drag corner points with the Subselection tool (A).</div></div>
+    <div class="pinfo">Double-click the stroke to drag its corner points.</div></div>
   <div class="psec"><h4>Position and Rotation</h4>
     ${slider("x", "X (mm)", s.xt, 0, 1, 0.001, (v) => mm(v * W))}${slider("y", "Y (mm)", s.yt, 0, 1, 0.001, (v) => mm(v * H))}
     ${slider("a", "Rotation", s.a, -Math.PI, Math.PI, 0.01, (v) => Math.round((-v * 180) / Math.PI) + "°")}</div>
@@ -2209,7 +2229,7 @@ function frameProps(c) {
     ${S.cfg.ink ? "Ink / marker setup" : "Paint setup"}</div>
     ${S.cfg.ink ? "" : `<div class="prow two"><label>Brush color</label><input type="color" data-p="brushcolor" value="${S.ui.color}"></div>`}</div>
   <div class="psec"><h4>Workflow</h4><div class="pinfo">
-    <b>F6</b> Keyframe: copy the drawing and reshape strokes (V, A).<br>
+    <b>F6</b> Keyframe: copy the drawing and reshape strokes (V; double-click for points).<br>
     <b>F7</b> Blank Keyframe: redraw strokes over the onion skin; each traced stroke replaces its ghost (Alt+click a ghost to choose it).<br>
     <b>Ctrl+Enter</b> Create In-betweens · <b>Enter</b> Play · <b>?</b> all shortcuts</div></div>`;
   return h;
@@ -2267,15 +2287,11 @@ function updateModeHint() {
   const f = S.ui.frame, c = content(f);
   let t = "";
   if (S.ui.picking) t = "Click the ghost stroke to link to";
-  else if (S.ui.view === "objects" && ["selection", "brush", "ellipse", "polygon"].includes(S.ui.tool))
-    t = S.ui.polyDraft ? "Polygon · click points · click the first point or Enter to close · Esc cancels"
-      : `Objects · E ellipse, G polygon, B line, V move / drag points · editing on frame ${f + 1} makes it a key`;
-  else if (S.ui.view === "strokes" && S.ui.tool === "selection")
-    t = S.ui.genSel ? "Strokes · drag to move · [ ] turn · - = scale · applies on every frame" : "Strokes · made from your shapes · click one to adjust it";
+  else if (typeof objectsHint === "function" && objectsHint()) t = objectsHint();
   else if (S.ui.tool === "link") t = S.ui.linkFirst ? "Link · click the ghost it continues (Esc leaves)" : "Link · click a stroke, then its ghost (Esc leaves)";
   else if (S.ui.tool === "pen") t = S.ui.bez ? "Pen · click = sharp point, drag = curve (Alt breaks the handles) · click first point to close · Enter finishes · Esc cancels" : "Pen · click to start a line (drag for a curve)";
   else if (S.ui.tool === "bezsel") t = S.ui.bez ? "Bezier Selection · click / drag points · click first point or Enter to select · Esc cancels" : "Bezier Selection · outline an area; every stroke it touches is selected (Shift adds)";
-  else if (S.ui.tool === "subselection" && S.ui.sel.size) t = "Subselection · squares move corners · round handles set how wide each curve is";
+  else if (tool() === "subselection" && S.ui.sel.size) t = "Stroke points · squares move corners · round handles set how wide each curve is";
   else if (S.ui.tool === "markup") t = "Markup · draw an arrow (travel) or a loop (spin); double-click to write a note; ✓ to approve";
   else if (S.ui.tool === "motion") t = S.ui.sel.size ? "Motion Path · drag the path the selected strokes travel" : "Motion Path · click the strokes to move";
   else if (c.mode === "key" && traceCandidates(f).length && S.ui.onion) t = "Keyframe · tracing over onion skin";
@@ -2288,9 +2304,10 @@ let toastTimer = null;
 function toast(msg) { const t = $("toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove("show"), 3200); }
 function status(msg) { $("tl-status").textContent = msg; }
 function showShortcuts() {
-  const rows = [["V", "Selection tool: click, or drag a rectangle (it selects every stroke it touches; Shift adds), drag to move; round handle rotates"], ["A", "Subselection tool: drag corner points (squares); drag a round handle along its edge for a wider or tighter curve (both handles mirror)"], ["B", "Brush tool (stylus pressure sets width)"],
-    ["N", "Pen tool: click for sharp points, drag for curves (Alt breaks the handles); click the first point to close, Enter or double-click finishes, Backspace removes the last point, Esc cancels. The line becomes robot strokes."],
-    ["Q", "Bezier Selection: outline an area the same way; every stroke it touches is selected (Shift adds)"],
+  const rows = [["V", "Selection tool, the only one: click selects, Shift adds or removes; drag from empty space for the dashed rectangle (it selects everything it touches), Alt+drag draws a lasso; drag to move (Alt: a copy); the box scales (Shift: proportions, Alt: from the centre) and its round handle turns (Shift: 15 degrees); double-click a shape or stroke to edit its points and tangent handles, Esc goes back; arrows nudge (Shift: 10)"],
+    ["In points", "Drag a point or a tangent handle (Alt breaks the pair); Alt+click a point: corner or smooth; double-click the outline adds a point; Del removes"], ["B", "Brush tool (stylus pressure sets width)"],
+    ["G", "Pen tool: click for sharp points, drag for curves (Alt breaks the handles); click the first point to close, Enter or double-click finishes, Backspace removes the last point, Esc cancels. In Objects it makes a shape (closed: a fill, open: a line); in Strokes the line becomes robot strokes."],
+    ["Q", "Shape tools: Ellipse, press again for Rectangle (Shift: circle / square, Alt: from the centre)"], ["Ctrl+D", "Duplicate the selected shapes"],
     ["M", "Motion Path tool: click strokes (Shift adds), then drag the path they travel to the next keyframe"],
     ["L", "Link mode: click a stroke, then the ghost it continues; repeat. Esc leaves"],
     ["Esc", "Deselect (in Link mode: leave it)"], ["Ctrl+A", "Select all"],
