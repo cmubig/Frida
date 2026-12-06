@@ -530,6 +530,7 @@ const pathsAt = (f) => S.doc.paths.filter((p) => { const [a, b] = spanOf(p); ret
 // The span a path drawn on frame f belongs to: from this keyframe to the next (or from the
 // previous one, on the last keyframe), or the span this in-between is in.
 function spanHere(f) {
+  if (S.ui.view === "objects") return objSpan(f); // Markup on shapes: the selected shape's keys
   if (keyAt(f)) { const n = nextKey(f), p = prevKey(f); return n ? [f, n.frame] : p ? [p.frame, f] : null; }
   return isBetween(f) ? [prevKey(f).frame, nextKey(f).frame] : null;
 }
@@ -893,7 +894,7 @@ S.ui.paperNotes = []; // notes written on the paper: { span, at: [x, y] proporti
 S.ui.approvedSig = new Set(); // items already approved (not proposed again when the plan updates)
 const notesHere = (a, b) => S.ui.paperNotes.filter((n) => n.span === `${a}-${b}`);
 const noteText = (a, b) => [S.ui.notes || "", ...notesHere(a, b).map((n) => n.text)].filter(Boolean).join(". ");
-const itemSig = (it) => `${it.kind}|${it.unit && it.kind === "path" ? it.markId : ""}|${it.turns || ""}|${it.preset || ""}`;
+const itemSig = (it) => `${it.span || ""}|${it.kind}|${it.kind === "path" && it.points ? [it.points[0], it.points[it.points.length - 1]].flat().map((v) => v.toFixed(3)).join(",") : ""}|${it.turns || ""}|${it.preset || ""}`;
 function turning(pts) { // total signed turn of a polyline in screen space (+ = clockwise)
   const P = pts.map(toScreen); let tot = 0, prev = null;
   for (let i = 1; i < P.length; i++) {
@@ -983,40 +984,43 @@ function unitsToPlan(a, b, res) {
   const marks = marksHere(a, b), byId = Object.fromEntries(marks.map((m) => [m.id, m]));
   const ka = keyAt(a), kb = keyAt(b), both = (id) => inKey(ka, id) && inKey(kb, id);
   const travel = res.units.find((u) => u.motion === "travel" && byId[u.mark]);
-  let layer = { ids: [...S.ui.sel].filter(both), how: "the selected strokes" };
+  const objects = S.ui.view === "objects";
+  let layer = { ids: objects ? [] : [...S.ui.sel].filter(both), how: "the selected strokes" };
   const box = res.units.map((u) => u.source && u.source.roi_grid_box).find(Boolean);
-  if (!layer.ids.length && box && res.source !== "word list") {
+  if (!objects && !layer.ids.length && box && res.source !== "word list") {
     const [x1, y1, x2, y2] = box, ids = ka.strokes.filter((s) => {
       if (!both(s.id)) return false;
       const [x, y] = center(s); return x >= x1 / GRID && x <= (x2 + 1) / GRID && y >= y1 / GRID && y <= (y2 + 1) / GRID;
     }).map((s) => s.id);
     if (ids.length) layer = { ids, how: "the model's source box" };
   }
-  if (!layer.ids.length) layer = layerFor(a, b, travel ? byId[travel.mark] : marks[0]);
-  if (!layer.ids.length) return { a, b, ids: [], items: [], ambiguous: res.ambiguous, source: res.source,
+  if (!layer.ids.length && !objects) layer = layerFor(a, b, travel ? byId[travel.mark] : marks[0]);
+  if (!layer.ids.length && !objects) return { a, b, ids: [], items: [], ambiguous: res.ambiguous, source: res.source,
     error: "No layer: select the object's strokes, or start the arrow on the object (it must be in both keyframes)." };
   const items = [];
   for (const u of res.units) {
     // label beside its mark: right of a loop, at the middle of a path; under a note
     const m = byId[u.mark], anchorPt = m ? (m.kind === "loop" ? m.pts.reduce((t, p) => (p[0] > t[0] ? p : t)) : m.pts[Math.floor(m.pts.length / 2)])
       : u.at ? [u.at[0], u.at[1] + 0.06] : null;
-    const base = { unit: u.id, markId: u.mark || null, at: anchorPt, confidence: u.confidence, ambiguous: u.ambiguous || [], why: u.summary || "", state: "proposed" };
+    const base = { span: `${a}-${b}`, unit: u.id, markId: u.mark || null, at: anchorPt, confidence: u.confidence, ambiguous: u.ambiguous || [], why: u.summary || "", state: "proposed" };
     if (u.motion === "travel" && byId[u.mark]) items.push({ kind: "path", points: byId[u.mark].pts, ...base,
       why: `${u.summary || `along ${u.mark}`}; bent so it starts and ends on the object in keyframes ${a + 1} and ${b + 1}` });
     if (u.motion === "spin" && u.turns) items.push({ kind: "spin", turns: u.turns, ...base });
     if (u.motion === "timing" && SPACING_PRESETS.some((p) => p[0] === u.preset)) items.push({ kind: "timing", preset: u.preset, ...base });
   }
   for (const it of items) if (S.ui.approvedSig.has(itemSig(it))) it.state = "approved";
+  if (objects) return objUnitsToPlan(a, b, res, items);
   const gb = gridBox(layer.ids, ka);
   return { a, b, ids: layer.ids, how: layer.how, items, units: res.units, ambiguous: res.ambiguous, source: res.source, model: res.model,
            layerBox: gb };
 }
+const markNeed = () => (S.ui.view === "objects" ? "Markup: select a shape, or start the arrow on it." : "Markup plans the motion from this keyframe to the next. Add the next keyframe first (F6 / F7).");
 function planMotion() {
   const sp = spanHere(S.ui.frame);
-  if (!sp) return toast("Markup plans the motion from this keyframe to the next. Add the next keyframe first (F6 / F7).");
+  if (!sp) return toast(markNeed());
   const [a, b] = sp;
   S.ui.plan = unitsToPlan(a, b, readUnits(a, b));
-  if (S.ui.plan.ids.length) S.ui.sel = new Set(S.ui.plan.ids);
+  if (S.ui.plan.ids.length && !S.ui.plan.obj) S.ui.sel = new Set(S.ui.plan.ids);
   renderAll();
 }
 // The request a language model sees: the frame with the marks numbered and a 30x30 grid.
@@ -1035,7 +1039,7 @@ function notationImage() {
 }
 async function askModel() {
   const sp = spanHere(S.ui.frame);
-  if (!sp) return toast("Markup plans the motion from this keyframe to the next. Add the next keyframe first (F6 / F7).");
+  if (!sp) return toast(markNeed());
   const [a, b] = sp, prevTool = S.ui.tool;
   render(); // marks and their numbers are on the canvas while the Markup tool is active
   let res;
@@ -1045,7 +1049,7 @@ async function askModel() {
   } catch (e) { return toast(`${e.message || e}`); }
   S.ui.tool = prevTool;
   S.ui.plan = unitsToPlan(a, b, { units: res.units, ambiguous: res.units.flatMap((u) => u.ambiguous || []), source: "language model", model: res.model });
-  if (S.ui.plan.ids.length) S.ui.sel = new Set(S.ui.plan.ids);
+  if (S.ui.plan.ids.length && !S.ui.plan.obj) S.ui.sel = new Set(S.ui.plan.ids);
   renderAll();
 }
 function planItemText(it) {
@@ -1062,6 +1066,7 @@ function approveItems(list) {
   const P = S.ui.plan; if (!P) return;
   const todo = list.filter((it) => it.state === "proposed");
   if (!todo.length) return;
+  if (P.obj) return approveObjItems(P, todo);
   pushUndo();
   const span = `${P.a}-${P.b}`, ka = keyAt(P.a), kb = keyAt(P.b);
   const pick = (k) => k.strokes.filter((s) => P.ids.includes(s.id));
@@ -1097,6 +1102,7 @@ function markupProps() {
       Double-click (or T) to write a note on the paper. Approve with ✓ next to each item.</div>
     <div><button class="pbtn" data-markup="ask">Ask a language model</button><button class="pbtn" data-markup="clear">Clear markup</button></div>`;
   if (P && P.error) h += `<div class="pinfo warn">${P.error}</div>`;
+  else if (P && P.obj) h += `<div class="pinfo">Moves ${P.how}, frame ${P.a + 1} → ${P.b + 1}. ${P.open ? `It ends where the arrow ends (go to a later frame first to end there instead).` : `It ends on its key on frame ${P.b + 1}.`} Read by the ${P.source}${P.model ? ` (${P.model})` : ""}.</div>`;
   else if (P) h += `<div class="pinfo">${P.ids.length} stroke${P.ids.length > 1 ? "s" : ""} move (${P.how}); everything else stays. Ends on keyframe ${P.b + 1} as drawn. Read by the ${P.source}${P.model ? ` (${P.model})` : ""}.</div>`;
   if (P && P.ambiguous && P.ambiguous.length) h += `<div class="pinfo warn">Unsure: ${P.ambiguous.join("; ")}</div>`;
   return h + `</div>`;
@@ -1137,7 +1143,7 @@ function placeChips() {
 let lastPointer = null;
 function startNote(x, y) {
   const sp = spanHere(S.ui.frame);
-  if (!sp) return toast("Markup plans the motion from this keyframe to the next. Add the next keyframe first (F6 / F7).");
+  if (!sp) return toast(markNeed());
   const inp = document.createElement("input");
   inp.type = "text"; inp.className = "noteinput"; inp.placeholder = "slow in, spin twice…";
   inp.style.left = `${x}px`; inp.style.top = `${y - 12}px`;
@@ -1190,7 +1196,7 @@ function drawMarkup() {
     const it = P.items.find((x) => x.kind === "path" && x.state === "proposed");
     if (it) {
       const pick = (k) => k.strokes.filter((s) => P.ids.includes(s.id));
-      const q = fitPath(it.points, groupAnchor(pick(keyAt(P.a))), groupAnchor(pick(keyAt(P.b))));
+      const q = P.obj ? fitPath(it.points, ...planEnds(P, it.points)) : fitPath(it.points, groupAnchor(pick(keyAt(P.a))), groupAnchor(pick(keyAt(P.b))));
       if (q) {
         line(q, "rgba(30,120,230,.9)", 2, [6, 4]);
         const tim = P.items.find((x) => x.kind === "timing" && x.state !== "rejected");
@@ -1241,8 +1247,9 @@ cv.addEventListener("pointerdown", (e) => {
 
   if (t === "link") { linkClick(x, y); return; }
   if (t === "markup") {
+    if (S.ui.view === "objects") { drag = { kind: "mark", pts: [toProp(x, y)], obj: true }; render(); return; } // its shape is found when the mark is done
     const sp = spanHere(S.ui.frame);
-    if (!sp) { toast("Markup plans the motion from this keyframe to the next. Add the next keyframe first (F6 / F7)."); return; }
+    if (!sp) { toast(markNeed()); return; }
     drag = { kind: "mark", pts: [toProp(x, y)], span: `${sp[0]}-${sp[1]}` }; render(); return;
   }
   if (t === "motion") { // select strokes (click, Shift adds), then drag the path they travel
@@ -1380,7 +1387,7 @@ cv.addEventListener("pointerup", async (e) => {
   if (!d) return;
   if (d.kind.startsWith("obj")) { objectsPointerUp(d, e); return; }
   if (d.kind === "brush") await finishBrush(d.pts);
-  if (d.kind === "mark" && d.pts.length >= 3) { S.ui.marks.push({ span: d.span, pts: d.pts }); planMotion(); }
+  if (d.kind === "mark" && d.pts.length >= 3) { if (d.obj) objMarkDone(d.pts); else { S.ui.marks.push({ span: d.span, pts: d.pts }); planMotion(); } }
   if (d.kind === "spacing" && d.moved) { changed(); toast("Spacing changed. Create In-betweens (Ctrl+Enter) to apply it."); }
   if (d.kind === "mpath") {
     if (d.pts.length >= 4) commitPath(d.pts); // points are >2 px apart, so this is a drag, not a click
@@ -2060,7 +2067,7 @@ function showContext(x, y, items) {
 
 // ------------------------------------------------------------ keyboard ---
 // As in After Effects: V selection, G pen, Q shapes (again: next shape, see objectsKey), H hand, Z zoom.
-const TOOLKEYS = { v: "selection", g: "pen", b: "brush", m: "motion", k: "markup", l: "link", h: "hand", z: "zoom" };
+const TOOLKEYS = { v: "selection", g: "pen", i: "pipette", b: "brush", m: "motion", k: "markup", l: "link", h: "hand", z: "zoom" };
 document.addEventListener("keydown", (e) => {
   if (e.target.closest("input, select, textarea")) return;
   if (typeof objectsKey === "function" && objectsKey(e)) return;
@@ -2307,7 +2314,8 @@ function showShortcuts() {
   const rows = [["V", "Selection tool, the only one: click selects, Shift adds or removes; drag from empty space for the dashed rectangle (it selects everything it touches), Alt+drag draws a lasso; drag to move (Alt: a copy); the box scales (Shift: proportions, Alt: from the centre) and its round handle turns (Shift: 15 degrees); double-click a shape or stroke to edit its points and tangent handles, Esc goes back; arrows nudge (Shift: 10)"],
     ["In points", "Drag a point or a tangent handle (Alt breaks the pair); Alt+click a point: corner or smooth; double-click the outline adds a point; Del removes"], ["B", "Brush tool (stylus pressure sets width)"],
     ["G", "Pen tool: click for sharp points, drag for curves (Alt breaks the handles); click the first point to close, Enter or double-click finishes, Backspace removes the last point, Esc cancels. In Objects it makes a shape (closed: a fill, open: a line); in Strokes the line becomes robot strokes."],
-    ["Q", "Shape tools: Ellipse, press again for Rectangle (Shift: circle / square, Alt: from the centre)"], ["Ctrl+D", "Duplicate the selected shapes"],
+    ["Q", "Shape tools: Ellipse, press again for Rectangle (Shift: circle / square, Alt: from the centre)"], ["Ctrl+D", "Duplicate the selected shapes"], ["I", "Eyedropper: click a shape to take its colour (Objects)"],
+    ["K", "Markup: an arrow from a shape = where it travels (one key is enough), a loop = turns, double-click = a note; approve each with ✓"],
     ["M", "Motion Path tool: click strokes (Shift adds), then drag the path they travel to the next keyframe"],
     ["L", "Link mode: click a stroke, then the ghost it continues; repeat. Esc leaves"],
     ["Esc", "Deselect (in Link mode: leave it)"], ["Ctrl+A", "Select all"],

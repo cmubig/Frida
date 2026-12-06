@@ -60,7 +60,13 @@ Ours, `src/inbetween/` (see its README.md; run commands from `src/`):
   mode on double-click with Bezier tangent handles `hs`, same anchor count on every key).
   `Shape.bind` = outline when converted: strokes and stroke edits (`stroke_offsets`, in
   rest space) are bound to it, so every key, the first too, moves the mass. Tests:
-  `tests/test_tools_e2e.py`. `shapes_demo.py` renders a squash + cloud demo.
+  `tests/test_tools_e2e.py`. Shape tween (`tweenGeom`): rotation between keys is found by a
+  rotation-only fit (`turnBetween`, 0 below 0.02 rad = the plain straight blend), plus
+  `sh.spins[span]` whole turns and `sh.paths[span]` (a polyline bent onto the two centroids
+  with `fitPath`); `setShapeKey` inside a span splits both. `Shape.at` in Python still blends
+  straight, so `shapePayload` sends such shapes frame by frame (`bodyMotion`). Markup in
+  Objects (`objSpan`, `objMarkDone`, `objUnitsToPlan`, `approveObjItems`): `spanHere` returns
+  the selected shape's span; a missing end key is made on approval (`S.ui.autoKeys`). `shapes_demo.py` renders a squash + cloud demo.
   Layers (`layers`, front first; `renderLayerList` beside the timeline rows, row 0 = drawn
   strokes): shapes carry `layer`; hidden layers are not drawn, picked or exported; locked
   ones not edited; stroke paint order = back layer first (`fetchShapeFrames`).

@@ -62,7 +62,16 @@ shortcuts (press `?` in the editor for the full list).
   shrink or drop out; *Automatic* shrinks hatching and rings (a missing stroke leaves a
   stripe) and drops dabs. Edit strokes in the Strokes view (move, box, [ ] turn, - = scale): the
   edit is stored relative to the shape as it was when converted (`bind`), so the shape
-  stays fully editable on every key and the whole mass, edited strokes included, follows. Export includes these strokes.
+  stays fully editable on every key and the whole mass, edited strokes included, follows.
+- **Motion of a shape.** Between two keys a shape turns and travels as a body (rotate it
+  on the next key and it turns in between instead of collapsing); *Turns* in Properties
+  adds whole extra turns. A selected shape shows its motion path with a dot per frame, as
+  in After Effects, and onion skin (O) shows its previous and next key. **Markup (K)**
+  works on shapes with one key: start an arrow on a shape and approve it, and the shape
+  travels along the arrow and ends where the arrow ends (on the frame you are on, else at
+  the end of the timeline); a loop adds turns, a note ("slows down") sets the spacing.
+  The strokes made from the shape do exactly the same. **Eyedropper (I)** copies a
+  shape's colour; *Hatch angle* and *Spacing* set how a fill is hatched. Export includes these strokes.
   A file with robot strokes and no shapes opens in the Strokes view, where the older
   stroke tools work as before.
 - **Layers** (left of the timeline): **+ New Layer** at the bottom adds one above the

@@ -64,6 +64,38 @@ function invalidateShapes() { S.ui.shapeFramesOk = false; if (S.ui.shapeBusy) S.
 // ------------------------------------------------------------- geometry ---
 const hsOf = (sh, k) => (sh.hs && sh.hs[k]) || sh.keys[k].map(() => [0, 0, 0, 0]);
 const lerpArr = (A, B, t) => A.map((a, i) => a.map((v, j) => v + (B[i][j] - v) * t));
+// ---- tween between two keys: the shape turns and travels as a body, the rest is blended ----
+const TURN_MIN = 0.02; // radians; below this a span is a plain blend (exactly the straight tween)
+const centroid = (P) => [P.reduce((t, q) => t + q[0], 0) / P.length, P.reduce((t, q) => t + q[1], 0) / P.length];
+function turnBetween(A, B) { // the rotation (clockwise on screen, radians) that best takes key A onto key B
+  const k = aspect(), ca = centroid(A), cb = centroid(B);
+  let sn = 0, cs = 0;
+  for (let i = 0; i < A.length; i++) {
+    const ax = (A[i][0] - ca[0]) * k, ay = A[i][1] - ca[1], bx = (B[i][0] - cb[0]) * k, by = B[i][1] - cb[1];
+    sn += ax * by - ay * bx; cs += ax * bx + ay * by;
+  }
+  const th = Math.atan2(sn, cs);
+  return Math.abs(th) < TURN_MIN ? 0 : th;
+}
+const spanPath = (sh, a, b) => (sh.paths && sh.paths[`${a}-${b}`]) || null;
+const spanSpin = (sh, a, b) => (sh.spins && sh.spins[`${a}-${b}`]) || 0;
+const spanTurn = (sh, a, b) => turnBetween(sh.keys[a], sh.keys[b]) + 2 * Math.PI * spanSpin(sh, a, b); // total, radians
+function tweenGeom(sh, a, b, t) {
+  const A = sh.keys[a], B = sh.keys[b], HA = hsOf(sh, a), HB = hsOf(sh, b);
+  const th = turnBetween(A, B), tot = th + 2 * Math.PI * spanSpin(sh, a, b), path = spanPath(sh, a, b);
+  if (!tot && !path) return { p: lerpArr(A, B, t), h: lerpArr(HA, HB, t) };
+  const k = aspect(), ca = centroid(A), cb = centroid(B);
+  const c = path ? pointAt(fitPath(path, ca, cb), t) : [ca[0] + (cb[0] - ca[0]) * t, ca[1] + (cb[1] - ca[1]) * t];
+  const c1 = Math.cos(-th), s1 = Math.sin(-th), c2 = Math.cos(tot * t), s2 = Math.sin(tot * t);
+  const rot = (x, y, cs, sn) => [x * cs - y * sn, x * sn + y * cs];
+  const blend = (ax, ay, bx, by) => { // key B turned back onto A, blended, then turned to where the body is now
+    const [ux, uy] = rot(bx * k, by, c1, s1), lx = ax * k + (ux - ax * k) * t, ly = ay + (uy - ay) * t;
+    const [x, y] = rot(lx, ly, c2, s2); return [x / k, y];
+  };
+  const p = A.map((q, i) => { const [x, y] = blend(q[0] - ca[0], q[1] - ca[1], B[i][0] - cb[0], B[i][1] - cb[1]); return [c[0] + x, c[1] + y]; });
+  const h = HA.map((q, i) => [...blend(q[0], q[1], HB[i][0], HB[i][1]), ...blend(q[2], q[3], HB[i][2], HB[i][3])]);
+  return { p, h };
+}
 // The shape at frame f: points p and handles h, its key or tweened between keys by the span's timing.
 function shapeGeom(sh, f) {
   const ks = shapeKeys(sh), at = (k) => ({ p: sh.keys[k], h: hsOf(sh, k) });
@@ -73,12 +105,17 @@ function shapeGeom(sh, f) {
     const a = ks[j], b = ks[j + 1];
     if (f >= a && f <= b) {
       if (f === a) return at(a);
-      const t = easeFn(S.doc.timing[`${a}-${b}`])((f - a) / (b - a));
-      return { p: lerpArr(sh.keys[a], sh.keys[b], t), h: lerpArr(hsOf(sh, a), hsOf(sh, b), t) };
+      return tweenGeom(sh, a, b, easeFn(S.doc.timing[`${a}-${b}`])((f - a) / (b - a)));
     }
   }
   return at(ks[0]);
 }
+function shapeSpan(sh, f) { // the two keys around frame f (on a key: the span it starts; on the last key: the one it ends)
+  const ks = shapeKeys(sh), n = ks.length;
+  for (let j = 0; j < n - 1; j++) if (f >= ks[j] && f < ks[j + 1]) return [ks[j], ks[j + 1]];
+  return n > 1 && f === ks[n - 1] ? [ks[n - 2], ks[n - 1]] : null;
+}
+const bodyMotion = (sh) => { const ks = shapeKeys(sh); return ks.some((a, j) => j < ks.length - 1 && (spanPath(sh, a, ks[j + 1]) || spanTurn(sh, a, ks[j + 1]))); };
 const shapeAt = (sh, f) => shapeGeom(sh, f).p;
 const closedShape = (sh) => sh.kind === "fill";
 const anyHandle = (H) => H.some((h) => h.some((v) => Math.abs(v) > 1e-9));
@@ -104,15 +141,36 @@ function flatAt(sh, f) { const g = shapeGeom(sh, f); return flatten(g.p, g.h, cl
 function setShapeKey(sh, f, pts, hs) {
   const r5 = (v) => +v.toFixed(5);
   hs = hs || shapeGeom(sh, f).h;
+  const sp = sh.keys[f] ? null : shapeSpan(sh, f), split = sp && f > sp[0] && f < sp[1] && (spanPath(sh, ...sp) || spanSpin(sh, ...sp)) ? sp : null;
+  let t = 0, tot = 0, halves = null;
+  if (split) { // remember how far along the body was, before the key exists
+    const [a, b] = split, path = spanPath(sh, a, b);
+    t = easeFn(S.doc.timing[`${a}-${b}`])((f - a) / (b - a)); tot = spanTurn(sh, a, b);
+    if (path) halves = splitPath(fitPath(path, centroid(sh.keys[a]), centroid(sh.keys[b])), t);
+  }
   sh.keys[f] = pts.map((p) => [r5(p[0]), r5(p[1])]);
   sh.hs = sh.hs || {};
   if (anyHandle(hs) || isCurved(sh)) sh.hs[f] = hs.map((h) => h.map(r5)); else delete sh.hs[f];
+  if (split) {
+    const [a, b] = split, key = `${a}-${b}`, turns = (want, x, y) => Math.round((want - turnBetween(sh.keys[x], sh.keys[y])) / (2 * Math.PI));
+    if (sh.paths) delete sh.paths[key];
+    if (sh.spins) delete sh.spins[key];
+    if (halves) { sh.paths[`${a}-${f}`] = halves[0].map((q) => q.map(r5)); sh.paths[`${f}-${b}`] = halves[1].map((q) => q.map(r5)); }
+    const n1 = turns(tot * t, a, f), n2 = turns(tot * (1 - t), f, b);
+    sh.spins = sh.spins || {};
+    if (n1) sh.spins[`${a}-${f}`] = n1;
+    if (n2) sh.spins[`${f}-${b}`] = n2;
+  }
   invalidateShapes();
 }
 function shapePayload(sh) { // what the server gets: flattened keys and rest outline
-  const curved = isCurved(sh), closed = closedShape(sh), keys = {};
-  for (const k of shapeKeys(sh)) keys[k] = flatten(sh.keys[k], hsOf(sh, k), closed, curved);
+  const curved = isCurved(sh), closed = closedShape(sh), keys = {}, ks = shapeKeys(sh);
+  // The server blends neighbouring keys in a straight line. A shape that turns or follows a
+  // path is sent frame by frame instead, so both sides agree exactly.
+  if (bodyMotion(sh)) for (let f = ks[0]; f <= ks[ks.length - 1]; f++) keys[f] = flatAt(sh, f);
+  else for (const k of ks) keys[k] = flatten(sh.keys[k], hsOf(sh, k), closed, curved);
   return { id: sh.id, kind: sh.kind, style: sh.style, shrink: sh.shrink, color: sh.color, order: sh.order,
+           angle_deg: sh.angle_deg === undefined ? 30 : sh.angle_deg, spacing_mm: sh.spacing_mm || null,
            keys, bind: sh.bind ? flatten(sh.bind.p, sh.bind.h, closed, curved) : null };
 }
 function newShape(kind, pts, hs) {
@@ -121,7 +179,7 @@ function newShape(kind, pts, hs) {
   pushUndo();
   const n = (S.doc.editor.next_shape || 1);
   S.doc.editor.next_shape = n + 1;
-  const sh = { id: `sh${n}`, layer: L.id, kind, keys: {}, hs: {}, color: kind === "fill" ? [0.9, 0.42, 0.12] : [0.12, 0.2, 0.45],
+  const sh = { id: `sh${n}`, layer: L.id, kind, keys: {}, hs: {}, color: S.ui.shapeColor ? S.ui.shapeColor.slice() : kind === "fill" ? [0.9, 0.42, 0.12] : [0.12, 0.2, 0.45],
                style: "hatch", shrink: "auto", order: Math.max(-1, ...shapes().map((s) => s.order)) + 1 };
   setShapeKey(sh, S.ui.frame, pts, hs || pts.map(() => [0, 0, 0, 0]));
   shapes().push(sh);
@@ -231,7 +289,41 @@ function drawMarquee() {
   path(); ctx.setLineDash([4, 3]); ctx.strokeStyle = "#222"; ctx.stroke();
   ctx.restore();
 }
+function drawShapeOnion(f) { // the key before (blue) and after (green) this frame, as outlines
+  if (!S.ui.onion || S.ui.playing) return;
+  ctx.save(); ctx.lineWidth = 1.2; ctx.setLineDash([5, 4]);
+  for (const sh of shapesBackToFront()) {
+    if (!layerOf(sh).visible) continue;
+    const ks = shapeKeys(sh), prev = ks.filter((k) => k < f).pop(), next = ks.find((k) => k > f);
+    for (const [k, col] of [[prev, "rgba(40,110,230,.75)"], [next, "rgba(30,160,80,.75)"]]) {
+      if (k === undefined) continue;
+      traceGeom({ p: sh.keys[k], h: hsOf(sh, k) }, closedShape(sh)); ctx.strokeStyle = col; ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
+function trailOf(sh) { // where the shape's centre is on every frame between its first and last key
+  const ks = shapeKeys(sh), out = [];
+  for (let f = ks[0]; f <= ks[ks.length - 1]; f++) out.push({ f, c: centroid(shapeAt(sh, f)), key: sh.keys[f] !== undefined });
+  return out;
+}
+function drawTrails(f) { // as After Effects' motion path: a dot per frame (their spacing is the timing), squares on keys
+  const sel = selShapes().filter((sh) => shapeKeys(sh).length > 1);
+  if (!sel.length || sel.length > 8 || S.ui.playing) return;
+  ctx.save(); ctx.lineWidth = 1; ctx.strokeStyle = "rgba(30,120,230,.8)";
+  for (const sh of sel) {
+    const T = trailOf(sh).map((q) => ({ ...q, s: toScreen(q.c) }));
+    ctx.setLineDash([3, 3]); ctx.beginPath(); T.forEach((q, i) => (i ? ctx.lineTo(q.s[0], q.s[1]) : ctx.moveTo(q.s[0], q.s[1]))); ctx.stroke(); ctx.setLineDash([]);
+    for (const q of T) {
+      ctx.fillStyle = q.f === f ? "#1e78e6" : "#fff"; ctx.beginPath();
+      if (q.key) ctx.rect(q.s[0] - 3, q.s[1] - 3, 6, 6); else ctx.arc(q.s[0], q.s[1], 2.2, 0, 7);
+      ctx.fill(); ctx.stroke();
+    }
+  }
+  ctx.restore();
+}
 function drawObjects(f) {
+  drawShapeOnion(f);
   ctx.save(); ctx.lineJoin = "round"; ctx.lineCap = "round";
   for (const sh of shapesBackToFront()) {
     if (!layerOf(sh).visible) continue;
@@ -260,6 +352,7 @@ function drawObjects(f) {
   if (drag && drag.kind === "objline") { ctx.beginPath(); drag.pts.forEach((p, i) => { const [x, y] = toScreen(p); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }); ctx.strokeStyle = "#1e3a8a"; ctx.lineWidth = 2.2; ctx.stroke(); }
   if (drag && drag.kind === "objshape" && drag.g) { traceGeom(drag.g, true); ctx.strokeStyle = SELC; ctx.lineWidth = 1.5; ctx.stroke(); }
   ctx.restore();
+  drawTrails(f);
   drawMarquee();
 }
 function genStrokes(f) { return S.ui.shapeFrames[f] || []; } // the last placement stays up while a new one is computed
@@ -538,6 +631,7 @@ function objectsPointerDown(e, x, y, t) {
     if (hitStroke(x, y, c.strokes)) { if (!e.shiftKey) S.ui.genSels = new Set(); return false; } // drawn strokes: move / rotate as before
     startMarquee(e, x, y, "strokes"); return true;
   }
+  if (t === "pipette") { pickColor(x, y); return true; }
   if (t === "pen") { if (!S.ui.bez && layerBlocked()) return true; bezPointerDown(x, y, e, "shape"); return true; }
   if (t === "brush") { if (layerBlocked()) return true; drag = { kind: "objline", pts: [toProp(x, y)] }; return true; }
   if (t === "ellipse" || t === "rect") { if (layerBlocked()) return true; drag = { kind: "objshape", shape: t, x0: x, y0: y, g: null }; return true; }
@@ -671,7 +765,7 @@ function objectsDblClick(x, y) { // into the points, a new point on the outline,
 }
 function objectsHover(x, y) { // cursor for what a press here would do
   const t = tool();
-  if (S.ui.view === "objects" && (t === "ellipse" || t === "rect" || t === "pen" || t === "brush")) return "crosshair";
+  if (S.ui.view === "objects" && (t === "ellipse" || t === "rect" || t === "pen" || t === "brush" || t === "pipette")) return "crosshair";
   if (t !== "selection") return null;
   if (S.ui.view === "objects" && S.ui.pointMode) {
     const sh = shapeById(S.ui.pointMode); if (!sh) return null;
@@ -781,6 +875,8 @@ function objectsHint() { // the line above the stage
     if (t === "pen") return "Pen · click: corner · drag: curve · click the first point to close (a fill) · Enter or double-click: finish open (a line) · Esc cancels";
     if (t === "ellipse" || t === "rect") return `${t === "ellipse" ? "Ellipse" : "Rectangle"} · drag · Shift: ${t === "ellipse" ? "circle" : "square"} · Alt: from the centre · Q: ${t === "ellipse" ? "rectangle" : "ellipse"}`;
     if (t === "brush") return "Brush · draw a line: it is recorded as one shape, and becomes robot strokes on Convert";
+    if (t === "pipette") return "Eyedropper · click a shape: its colour goes to the selected shapes and to the next shapes you draw";
+    if (t === "markup") return "Markup · start an arrow on a shape: it travels along it · a loop: it spins · double-click: write a note · ✓ approves";
   } else if (t === "selection") {
     if (S.ui.strokePts) return "Stroke points · drag a corner or its curve handle · Esc: done";
     return S.ui.genSels.size ? "Selection · drag to move · handles scale, round handle rotates · [ ] turn · - = scale · applies on every frame"
@@ -824,10 +920,13 @@ function objectProps() {
     <div class="pinfo">Keys on frame${ks.length > 1 ? "s" : ""} ${ks.map((k) => k + 1).join(", ")}${ks.length < 2 ? " (edit it on another frame to animate it)" : ""}.</div>
     <div class="prow"><label>Layer</label><select data-obj="layer">${layers().map((l) => opt(l.id, sh.layer, l.name)).join("")}</select></div>
     <div class="prow"><label>Color</label><input type="color" data-obj="color" value="${hex}"></div>
+    ${motionProps(sh)}
     <button class="pbtn" data-obj="points">${S.ui.pointMode === sh.id ? "Done editing points" : "Edit points"}</button>
     ${sh.kind === "fill" ? `<div class="prow"><label>Strokes</label><select data-obj="style">${opt("hatch", sh.style, "Hatching")}${opt("contour", sh.style, "Contour rings")}${opt("dabs", sh.style, "Dabs")}</select></div>
     <div class="prow"><label>When it shrinks</label><select data-obj="shrink">${opt("auto", sh.shrink, "Automatic")}${opt("shrink", sh.shrink, "Strokes shrink")}${opt("drop", sh.shrink, "Strokes drop out")}</select></div>
-    <div class="pinfo">Automatic: hatching and rings shrink (a missing stroke would leave a stripe); dabs drop out.</div>` : `<div class="pinfo">The line becomes robot strokes split where one stroke can't follow it; each stays on its stretch of the line.</div>`}
+    <div class="pinfo">Automatic: hatching and rings shrink (a missing stroke would leave a stripe); dabs drop out.</div>
+    ${sh.style === "hatch" ? `<div class="prow"><label>Hatch angle</label><input type="range" data-obj="angle" min="-90" max="90" step="5" value="${sh.angle_deg === undefined ? 30 : sh.angle_deg}"><span class="pval">${sh.angle_deg === undefined ? 30 : sh.angle_deg}°</span></div>` : ""}
+    <div class="prow"><label>Spacing</label><input type="range" data-obj="spacing" min="0" max="12" step="0.5" value="${sh.spacing_mm || 0}"><span class="pval">${sh.spacing_mm ? sh.spacing_mm + " mm" : "brush width"}</span></div>` : `<div class="pinfo">The line becomes robot strokes split where one stroke can't follow it; each stays on its stretch of the line.</div>`}
     <button class="pbtn" data-obj="convert">${made ? "Convert again" : "Convert to strokes"}</button>
     ${made ? `<div class="pinfo">${made} strokes. They follow every edit of this shape; Convert again only for a new stroke style (it discards stroke edits).</div>` : ""}
     <button class="pbtn" data-obj="delete">Delete shape</button></div>`;
@@ -844,11 +943,113 @@ function bindObjects(body) {
   on("layer", "change", (e) => { pushUndo(); sh.layer = e.target.value; S.ui.layer = sh.layer; invalidateShapes(); changed(); renderAll(); });
   on("color", "input", (e) => { const h = e.target.value; sh.color = [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255); invalidateShapes(); changed(); });
   on("style", "change", (e) => { pushUndo(); sh.style = e.target.value; changed(); renderAll(); toast("Convert again to use the new stroke style."); });
+  const restyle = (key, v, label) => { sh[key] = v; changed(); const el = q(key === "angle_deg" ? "angle" : "spacing").nextElementSibling; if (el) el.textContent = label; };
+  on("angle", "input", (e) => restyle("angle_deg", +e.target.value, `${e.target.value}°`));
+  on("spacing", "input", (e) => restyle("spacing_mm", +e.target.value || null, +e.target.value ? `${e.target.value} mm` : "brush width"));
+  for (const k of ["angle", "spacing"]) { on(k, "pointerdown", () => pushUndo()); on(k, "change", () => { if ((S.doc.shape_strokes[sh.id] || []).length) convertShape(sh); }); }
+  on("turns", "change", (e) => {
+    const sp = shapeSpan(sh, S.ui.frame); if (!sp) return;
+    pushUndo(); sh.spins = sh.spins || {};
+    const n = Math.round(+e.target.value || 0);
+    if (n) sh.spins[`${sp[0]}-${sp[1]}`] = n; else delete sh.spins[`${sp[0]}-${sp[1]}`];
+    invalidateShapes(); changed(); renderAll();
+  });
+  on("straight", "click", () => { const sp = shapeSpan(sh, S.ui.frame); pushUndo(); delete sh.paths[`${sp[0]}-${sp[1]}`]; invalidateShapes(); changed(); renderAll(); });
   on("shrink", "change", (e) => { pushUndo(); sh.shrink = e.target.value; invalidateShapes(); changed(); renderAll(); });
 }
 function syncViewButtons() {
   document.querySelectorAll("[data-view]").forEach((b) => b.classList.toggle("on", b.dataset.view === S.ui.view));
-  document.querySelectorAll('.tool[data-tool="ellipse"], .tool[data-tool="rect"]').forEach((b) => { b.hidden = S.ui.view !== "objects"; });
+  document.querySelectorAll('.tool[data-tool="ellipse"], .tool[data-tool="rect"], .tool[data-tool="pipette"]').forEach((b) => { b.hidden = S.ui.view !== "objects"; });
   document.querySelectorAll('.tool[data-tool="motion"], .tool[data-tool="link"]').forEach((b) => { b.hidden = S.ui.view !== "strokes"; });
 }
 document.querySelectorAll("[data-view]").forEach((b) => b.addEventListener("click", () => setView(b.dataset.view)));
+
+// ------------------------------------------------ motion of a shape's span ---
+function motionProps(sh) { // the span around this frame: extra turns and the travel path, as numbers the animator can set
+  const sp = shapeSpan(sh, S.ui.frame);
+  if (!sp) return "";
+  const [a, b] = sp, deg = Math.round((spanTurn(sh, a, b) * 180) / Math.PI), path = spanPath(sh, a, b);
+  return `<div class="prow"><label title="Whole extra turns between these two keys; negative: counterclockwise">Turns ${a + 1} → ${b + 1}</label><input type="number" data-obj="turns" step="1" min="-20" max="20" value="${spanSpin(sh, a, b)}" style="width:56px"></div>
+    <div class="pinfo">${deg ? `Turns ${Math.abs(deg)}° ${deg > 0 ? "clockwise" : "counterclockwise"} in all` : "Does not turn"}; ${path ? "travels along a drawn path" : "travels straight"}.</div>
+    ${path ? `<button class="pbtn" data-obj="straight">Straight path</button>` : ""}`;
+}
+// ------------------------------------------------------------ eyedropper ---
+function pickColor(x, y) {
+  const hit = shapeHit(x, y);
+  if (!hit) return toast("Eyedropper: click a shape to take its colour.");
+  const c = hit.color.slice(), sel = selShapes().filter((sh) => sh.id !== hit.id);
+  S.ui.shapeColor = c;
+  if (sel.length) { pushUndo(); for (const sh of sel) sh.color = c.slice(); invalidateShapes(); changed(); }
+  toast(sel.length ? `Colour of ${hit.id} applied to ${sel.length} shape${sel.length > 1 ? "s" : ""}.` : `New shapes use the colour of ${hit.id}.`);
+  renderAll();
+}
+// --------------------------------------------------- Markup on shapes ---
+// As on drawn strokes, but one key is enough: an arrow that starts on a shape says where it
+// travels, and where the arrow ends is where the shape is on the span's last frame.
+S.ui.autoKeys = new Set(); // "shape:frame" keys that Markup made, so a later arrow may still move them
+function objSpan(f) { // the frames Markup plans over for the selected shape
+  const sh = selShapes()[0];
+  if (!sh) return null;
+  const ks = shapeKeys(sh), last = ks[ks.length - 1];
+  const sp = shapeSpan(sh, Math.max(f, ks[0]));
+  if (sp) return sp;
+  if (f > last) return [last, f];
+  return [last, lastFrame() > last ? lastFrame() : last + 12];
+}
+function markShape(pts) { // the shape a mark is about: under its start, else the one nearest to it
+  const [sx, sy] = toScreen(pts[0]), hit = shapeHit(sx, sy);
+  if (hit) return hit;
+  if (selShapes().length) return selShapes()[0];
+  const c = centroid(pts), k = aspect();
+  let best = null, bd = Infinity;
+  for (const sh of shapes().filter(editable)) { const q = centroid(shapeAt(sh, S.ui.frame)), d = Math.hypot((q[0] - c[0]) * k, q[1] - c[1]); if (d < bd) { bd = d; best = sh; } }
+  return best;
+}
+function objMarkDone(pts) { // a mark was drawn in the Objects view
+  const sh = markShape(pts);
+  if (!sh) return toast("Markup: draw a shape first, then start the arrow on it.");
+  if (!S.ui.shapeSels.has(sh.id)) S.ui.shapeSels = new Set([sh.id]);
+  const sp = objSpan(S.ui.frame);
+  S.ui.marks.push({ span: `${sp[0]}-${sp[1]}`, pts }); planMotion();
+}
+const markEnds = (pts) => [pts[pts.length - 1][0] - pts[0][0], pts[pts.length - 1][1] - pts[0][1]];
+function planEnds(P, points) { // where the planned path starts and ends: the shape's centre on the two frames
+  const sh = shapeById(P.ids[0]), A = centroid(shapeAt(sh, P.a));
+  if (sh.keys[P.b] && !S.ui.autoKeys.has(`${sh.id}:${P.b}`)) return [A, centroid(sh.keys[P.b])];
+  const d = markEnds(points); return [A, [A[0] + d[0], A[1] + d[1]]];
+}
+function objUnitsToPlan(a, b, res, items) {
+  const sel = selShapes();
+  if (!sel.length) return { a, b, obj: true, ids: [], items: [], ambiguous: res.ambiguous, source: res.source, error: "No shape: select one, or start the arrow on it." };
+  const open = sel.some((sh) => !sh.keys[b] || S.ui.autoKeys.has(`${sh.id}:${b}`));
+  for (const it of items) if (it.kind === "path") it.why = it.why.replace(/; bent so .*$/, open ? `; it ends where the arrow ends, on frame ${b + 1}` : `; bent so it ends on the key on frame ${b + 1}`);
+  return { a, b, obj: true, open, ids: sel.map((sh) => sh.id), how: sel.length > 1 ? "the selected shapes" : `shape ${sel[0].id}`, items,
+           units: res.units, ambiguous: res.ambiguous, source: res.source, model: res.model };
+}
+function approveObjItems(P, todo) {
+  pushUndo();
+  const span = `${P.a}-${P.b}`, r5 = (v) => +v.toFixed(5), arrow = todo.find((it) => it.kind === "path");
+  for (const id of P.ids) {
+    const sh = shapeById(id); if (!sh) continue;
+    const tag = `${id}:${P.b}`, g = shapeGeom(sh, P.a), A = centroid(g.p);
+    if (!sh.keys[P.b]) { setShapeKey(sh, P.b, g.p, g.h); S.ui.autoKeys.add(tag); } // it ends here; an arrow says where
+    if (arrow && S.ui.autoKeys.has(tag)) {
+      const d = markEnds(arrow.points), B = centroid(sh.keys[P.b]), mv = [A[0] + d[0] - B[0], A[1] + d[1] - B[1]];
+      setShapeKey(sh, P.b, sh.keys[P.b].map((q) => [q[0] + mv[0], q[1] + mv[1]]), hsOf(sh, P.b));
+    }
+    for (const it of todo) {
+      if (it.kind === "path") { sh.paths = sh.paths || {}; sh.paths[span] = it.points.map((q) => q.map(r5)); }
+      if (it.kind === "spin") { sh.spins = sh.spins || {}; sh.spins[span] = it.turns; }
+    }
+  }
+  for (const it of todo) {
+    if (it.kind === "timing") {
+      const n = P.b - P.a, fn = SPACING_PRESETS.find((q) => q[0] === it.preset)[2];
+      if (it.preset === "even") delete S.doc.timing[span];
+      else { const us = []; for (let i = 1; i < n; i++) us.push(fn(n, i)); setSpacing(P.a, P.b, us); }
+    }
+    it.state = "approved"; S.ui.approvedSig.add(itemSig(it));
+  }
+  grow(P.b); invalidateShapes(); changed(); renderAll();
+  toast(`Approved ${todo.length} item${todo.length > 1 ? "s" : ""}. Press Enter to play it.`);
+}

@@ -124,14 +124,14 @@ def approx(a, b, tol):
 def test_toolbar_layout_and_shortcuts(ed):
     """One Selection tool; order and keys as in After Effects (V, G pen, Q shapes, B, H, Z)."""
     order = ed.ev("[...document.querySelectorAll('.tool')].map(b => b.dataset.tool)")
-    assert order == ["selection", "pen", "ellipse", "rect", "brush", "markup", "motion", "link", "hand", "zoom"]
+    assert order == ["selection", "pen", "ellipse", "rect", "brush", "pipette", "markup", "motion", "link", "hand", "zoom"]
     vis = lambda: ed.ev("[...document.querySelectorAll('.tool')].filter(b => !b.hidden).map(b => b.dataset.tool)")  # noqa: E731
-    assert vis() == ["selection", "pen", "ellipse", "rect", "brush", "markup", "hand", "zoom"]       # Objects
+    assert vis() == ["selection", "pen", "ellipse", "rect", "brush", "pipette", "markup", "hand", "zoom"]       # Objects
     ed.pg.click('[data-view="strokes"]')
     assert vis() == ["selection", "pen", "brush", "markup", "motion", "link", "hand", "zoom"]        # Strokes
     ed.pg.click('[data-view="objects"]')
     for key, tool in [("v", "selection"), ("g", "pen"), ("b", "brush"), ("h", "hand"), ("z", "zoom"), ("k", "markup"),
-                      ("q", "ellipse"), ("q", "rect"), ("q", "ellipse"), ("v", "selection")]:
+                      ("i", "pipette"), ("q", "ellipse"), ("q", "rect"), ("q", "ellipse"), ("v", "selection")]:
         ed.pg.keyboard.press(key)
         assert ed.ev("S.ui.tool") == tool, key
     for key in "ane":  # the old second selection tool, old pen and ellipse keys do nothing now
@@ -499,3 +499,168 @@ def test_speed(ed):
     t = time.time(); ed.pg.click('[data-view="strokes"]'); ed.wait_frames(); place = time.time() - t
     assert ed.ev("Object.keys(S.ui.shapeFrames).length") == 24
     assert conv < 8 and place < 6, (conv, place)
+
+
+# ------------------------------------------- motion: turning, paths, Markup ---
+def _spoke(ed, sid, f, i=0):
+    """Screen angle (degrees) and length of the spoke from the shape's centre to anchor i on frame f."""
+    v = ed.ev(f"(() => {{ const P = shapeAt(shapeById('{sid}'), {f}).map(toScreen), c = centroid(P); return [P[{i}][0] - c[0], P[{i}][1] - c[1]]; }})()")
+    return math.degrees(math.atan2(v[1], v[0])), math.hypot(*v)
+
+
+def test_turning_tween_and_extra_turns(ed):
+    """A shape rotated on its next key turns as a body in between (it does not collapse), extra
+    turns are a number, and a key made inside the span splits the turning."""
+    sid = ed.ellipse((0.35, 0.3), (0.65, 0.5))
+    a0, r0 = _spoke(ed, sid, 0)
+    ed.ev("goto(8)"); ed.click((0.5, 0.4))
+    b = ed.box(sid)
+    cx, cy = (b[0] + b[2]) / 2 + ed.st["x"], (b[1] + b[3]) / 2 + ed.st["y"]
+    rot = ed.handle(0, 2)
+    ed.drag(rot, (cx - (rot[1] - cy), cy), page=True, steps=12)          # a quarter turn clockwise
+    assert abs((_spoke(ed, sid, 8)[0] - a0) % 360 - 90) < 1
+    for f in range(1, 8):                                                 # in between: turned f/8 of the way, same size
+        a, r = _spoke(ed, sid, f)
+        assert abs((a - a0) % 360 - 90 * f / 8) < 1 and abs(r - r0) < 1, f
+    assert "Turns 90° clockwise" in ed.pg.inner_text("#props")
+    ed.pg.fill('[data-obj="turns"]', "1"); ed.pg.keyboard.press("Tab")
+    assert ed.ev(f"shapeById('{sid}').spins['0-8']") == 1
+    assert abs((_spoke(ed, sid, 4)[0] - a0) % 360 - 225) < 1              # (90 + 360) / 2
+    assert "Turns 450° clockwise" in ed.pg.inner_text("#props")
+    # a key made on frame 4 keeps the motion: the turning is split over the two new spans
+    before = {f: _spoke(ed, sid, f)[0] for f in range(9)}
+    ed.ev("goto(4)"); ed.pg.keyboard.press("ArrowRight")
+    assert sorted(ed.ev(f"Object.keys(shapeById('{sid}').keys)")) == ["0", "4", "8"]
+    tot = ed.ev(f"(spanTurn(shapeById('{sid}'), 0, 4) + spanTurn(shapeById('{sid}'), 4, 8)) * 180 / Math.PI")
+    assert abs(tot - 450) < 1
+    for f in range(9):
+        assert abs((_spoke(ed, sid, f)[0] - before[f] + 180) % 360 - 180) < 1.5, f
+    # a shape that only moves or squashes tweens exactly as before: straight
+    ed.ev("goto(0)")
+    s2 = ed.ellipse((0.1, 0.7), (0.2, 0.9))
+    ed.ev("goto(8)"); ed.click((0.15, 0.8)); ed.drag((0.15, 0.8), (0.3, 0.75))
+    k = ed.ev(f"shapeById('{s2}').keys")
+    mid = ed.ev(f"shapeAt(shapeById('{s2}'), 4)")
+    assert all(abs(m[j] - (p[j] + q[j]) / 2) < 1e-9 for m, p, q in zip(mid, k["0"], k["8"]) for j in (0, 1))
+
+
+def _mark(ed, pts):
+    ed.pg.mouse.move(*ed.scr(*pts[0])); ed.pg.mouse.down()
+    for q in pts[1:]:
+        ed.pg.mouse.move(*ed.scr(*q), steps=2)
+    ed.pg.mouse.up()
+
+
+def test_markup_on_shapes(ed):
+    """One key and an arrow are a motion: the shape travels along the approved arrow and ends
+    where it ends; a loop adds turns; a note sets the spacing; the strokes do the same."""
+    sid = ed.ellipse((0.1, 0.55), (0.25, 0.85))
+    c0 = ed.ev(f"centroid(shapeAt(shapeById('{sid}'), 0))")
+    ed.click((0.9, 0.1))                                                  # nothing selected: the arrow finds its shape
+    ed.pg.keyboard.press("k")
+    arc = [(c0[0] + 0.6 * i / 20, c0[1] - 0.5 * math.sin(math.pi * i / 20)) for i in range(21)]
+    _mark(ed, arc)
+    P = ed.ev("({a: S.ui.plan.a, b: S.ui.plan.b, obj: S.ui.plan.obj, ids: S.ui.plan.ids, items: S.ui.plan.items.map(i => [i.kind, i.state])})")
+    assert P == {"a": 0, "b": 23, "obj": True, "ids": [sid], "items": [["path", "proposed"]]}
+    assert ed.ev(f"Object.keys(shapeById('{sid}').keys)") == ["0"]        # nothing changes until it is approved
+    ed.pg.click('[data-chip-ok="0"]')
+    sh = ed.ev(f"shapeById('{sid}')")
+    assert sorted(sh["keys"], key=int) == ["0", "23"] and list(sh["paths"]) == ["0-23"]
+    c23 = ed.ev(f"centroid(shapeAt(shapeById('{sid}'), 23))")
+    assert approx(c23, [c0[0] + 0.6, c0[1]], 0.01)                        # it ends where the arrow ends
+    c12 = ed.ev(f"centroid(shapeAt(shapeById('{sid}'), 12))")
+    assert c12[1] < c0[1] - 0.4 and abs(c12[0] - (c0[0] + 0.31)) < 0.04   # over the top of the arc, not straight across
+    # a loop on the shape: 2 turns, proposed then approved; the arrow stays approved
+    ed.ev("goto(0)")
+    _mark(ed, [(c0[0] + 0.05 * math.cos(t), c0[1] + 0.07 * math.sin(t)) for t in [i / 49 * 4.2 * math.pi for i in range(50)]])
+    assert ed.ev("S.ui.plan.items.map(i => [i.kind, i.state, i.turns || 0])") == [["path", "approved", 0], ["spin", "proposed", 2]]
+    ed.pg.click(".chip.proposed [data-chip-ok]")
+    assert ed.ev(f"shapeById('{sid}').spins") == {"0-23": 2}
+    a0, r0 = _spoke(ed, sid, 0)
+    a12, r12 = _spoke(ed, sid, 12)
+    assert abs((a12 - a0) % 360 - (720 * 12 / 23) % 360) < 1.5 and abs(r12 - r0) < 1
+    # a written note: slow in -> the spacing chart of the span
+    ed.pg.mouse.dblclick(*ed.scr(0.5, 0.9))
+    ed.pg.keyboard.type("slows down"); ed.pg.keyboard.press("Enter")
+    assert ["timing", "proposed"] in ed.ev("S.ui.plan.items.map(i => [i.kind, i.state])")
+    ed.pg.click(".chip.proposed [data-chip-ok]")
+    assert len(ed.ev("S.doc.timing['0-23']")) == 22
+    assert ed.ev(f"centroid(shapeAt(shapeById('{sid}'), 3))")[0] > c0[0] + 0.3   # most of the way early, then it settles
+    # undo takes one approval back at a time
+    ed.pg.keyboard.press("Control+z")
+    assert ed.ev("S.doc.timing['0-23'] === undefined") and ed.ev(f"shapeById('{sid}').spins") == {"0-23": 2}
+    # the strokes made from the shape travel and turn exactly as the shape does
+    ed.pg.keyboard.press("v"); ed.convert(sid)
+    ed.pg.click('[data-view="strokes"]'); ed.wait_frames()
+    ang0 = ed.ev("Object.fromEntries(S.ui.shapeFrames[0].map(s => [s.id, s.a]))")
+    for f in (6, 12, 23):
+        got = ed.ev(f"(() => {{ const L = S.ui.shapeFrames[{f}]; return [L.reduce((t, s) => t + center(s)[0], 0) / L.length, L.reduce((t, s) => t + center(s)[1], 0) / L.length]; }})()")
+        m0 = ed.ev("(() => { const L = S.ui.shapeFrames[0]; return [L.reduce((t, s) => t + center(s)[0], 0) / L.length, L.reduce((t, s) => t + center(s)[1], 0) / L.length]; })()")
+        want = ed.ev(f"centroid(shapeAt(shapeById('{sid}'), {f}))")
+        turn = math.radians(720 * f / 23)
+        # the strokes' mean sits off the anchors' centre by a fixed offset that turns with the body
+        off = [(m0[0] - c0[0]) * ed.ev("aspect()"), m0[1] - c0[1]]
+        exp = [want[0] + (off[0] * math.cos(turn) - off[1] * math.sin(turn)) / ed.ev("aspect()"), want[1] + off[0] * math.sin(turn) + off[1] * math.cos(turn)]
+        assert approx(got, exp, 0.012), (f, got, exp)
+        angs = ed.ev(f"Object.fromEntries(S.ui.shapeFrames[{f}].map(s => [s.id, s.a]))")
+        d = [((ang0[i] - angs[i]) - turn + math.pi) % (2 * math.pi) - math.pi for i in ang0]   # a decreases clockwise
+        assert max(abs(x) for x in d) < 0.06, (f, max(abs(x) for x in d))
+
+
+def test_markup_ends_on_an_existing_key_and_later_frame(ed):
+    sid = ed.ellipse((0.1, 0.1), (0.2, 0.3))
+    c0 = ed.ev(f"centroid(shapeAt(shapeById('{sid}'), 0))")
+    # on a later frame, the motion ends on that frame
+    ed.ev("goto(10)"); ed.pg.keyboard.press("k")
+    _mark(ed, [(c0[0] + 0.3 * i / 10, c0[1] + 0.2 * i / 10) for i in range(11)])
+    assert ed.ev("[S.ui.plan.a, S.ui.plan.b]") == [0, 10]
+    ed.pg.click('[data-chip-ok="0"]')
+    assert approx(ed.ev(f"centroid(shapeById('{sid}').keys[10])"), [c0[0] + 0.3, c0[1] + 0.2], 0.01)
+    # a key the animator made stays where it is: a second arrow only bends the way there
+    ed.pg.keyboard.press("v"); ed.ev("goto(20)"); ed.click((c0[0] + 0.3, c0[1] + 0.2)); ed.drag((c0[0] + 0.3, c0[1] + 0.2), (0.8, 0.8))
+    k20 = ed.ev(f"centroid(shapeById('{sid}').keys[20])")
+    ed.ev("goto(14)"); ed.pg.keyboard.press("k")
+    c10 = ed.ev(f"centroid(shapeById('{sid}').keys[10])")
+    _mark(ed, [(c10[0] + 0.1 * i / 10, c10[1] + 0.3 * math.sin(math.pi * i / 10)) for i in range(11)])
+    assert ed.ev("[S.ui.plan.a, S.ui.plan.b, S.ui.plan.open]") == [10, 20, False]
+    ed.pg.click(".chip.proposed [data-chip-ok]")
+    assert approx(ed.ev(f"centroid(shapeById('{sid}').keys[20])"), k20, 1e-9)
+    mid = ed.ev(f"centroid(shapeAt(shapeById('{sid}'), 15))")
+    straight = [(c10[0] + k20[0]) / 2, (c10[1] + k20[1]) / 2]
+    assert math.hypot(mid[0] - straight[0], mid[1] - straight[1]) > 0.05   # bent, and it still arrives on the key
+    # Straight path in Properties removes it
+    ed.pg.keyboard.press("v"); ed.click(tuple(mid))
+    ed.pg.click('[data-obj="straight"]')
+    assert approx(ed.ev(f"centroid(shapeAt(shapeById('{sid}'), 15))"), straight, 1e-6)
+    # without a shape there is nothing to plan
+    ed.click((0.95, 0.05)); ed.pg.keyboard.press("Delete")
+
+
+def test_onion_eyedropper_hatch(ed):
+    a = ed.ellipse((0.1, 0.2), (0.3, 0.5))
+    b = ed.ellipse((0.5, 0.2), (0.7, 0.5))
+    ed.ev(f"shapeById('{a}').color = [0.1, 0.5, 0.9]; renderAll()")
+    ed.pg.keyboard.press("i")
+    assert ed.ev("S.ui.tool") == "pipette"
+    ed.click((0.2, 0.35))                                                 # b is selected: it takes a's colour
+    assert ed.ev(f"shapeById('{b}').color") == [0.1, 0.5, 0.9]
+    ed.ev("setTool('rect')"); ed.drag((0.75, 0.6), (0.9, 0.8))
+    assert ed.ev("shapeById(S.ui.shapeSel).color") == [0.1, 0.5, 0.9]     # and so do new shapes
+    # onion skin: the keys before and after this frame are drawn as outlines (O switches it)
+    ed.pg.keyboard.press("v"); ed.ev("goto(8)"); ed.click((0.2, 0.35)); ed.drag((0.2, 0.35), (0.2, 0.75)); ed.ev("goto(4)")
+    px = lambda: ed.ev("(() => { const [x, y] = toScreen(shapeById('%s').keys[0][0]); const d = cv.width / cv.clientWidth; return [...ctx.getImageData(Math.round(x * d), Math.round(y * d), 1, 1).data]; })()" % a)  # noqa: E731
+    ed.click((0.95, 0.95))
+    on = px()
+    ed.pg.keyboard.press("o")
+    off = px()
+    assert off[:3] == [255, 255, 255] and on[:3] != [255, 255, 255]
+    ed.pg.keyboard.press("o")
+    # hatch angle: the strokes are made again in the new direction
+    ed.ev("goto(0)"); ed.click((0.6, 0.35)); ed.convert(b)
+    a30 = ed.ev(f"S.doc.shape_strokes['{b}'][0].a")
+    ed.ev("""(() => { const el = document.querySelector('[data-obj="angle"]'); el.value = -45; el.dispatchEvent(new Event('input')); el.dispatchEvent(new Event('change')); })()""")
+    ed.pg.wait_for_function(f"Math.abs(S.doc.shape_strokes['{b}'][0].a - ({a30})) > 0.5", timeout=60000)
+    assert abs(abs(ed.ev(f"S.doc.shape_strokes['{b}'][0].a") - a30) - math.radians(75)) < 0.05
+    n0 = ed.ev(f"S.doc.shape_strokes['{b}'].length")
+    ed.ev("""(() => { const el = document.querySelector('[data-obj="spacing"]'); el.value = 10; el.dispatchEvent(new Event('input')); el.dispatchEvent(new Event('change')); })()""")
+    ed.pg.wait_for_function(f"S.doc.shape_strokes['{b}'].length < {n0}", timeout=60000)

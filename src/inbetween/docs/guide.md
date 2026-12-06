@@ -331,6 +331,8 @@ Press **?** in the editor for this list.
 | **G** | Pen tool: click = sharp point, drag = curve (Alt breaks the handles); click the first point to close, Enter or double-click finishes, Backspace removes the last point, Esc cancels |
 | **Q** | Shape tools: Ellipse, press again for Rectangle (Shift: circle / square, Alt: from the centre) |
 | **Ctrl+D** | Duplicate the selected shapes |
+| **I** | Eyedropper: click a shape; its colour goes to the selected shapes and to new shapes |
+| **K** on shapes | Markup: an arrow started on a shape is where it travels (one key is enough; it ends where the arrow ends), a loop adds turns, a note sets the spacing; ✓ approves |
 | **Alt+click a ghost** | Brush: choose which ghost the next stroke replaces |
 | **M** | Motion Path tool: click strokes (Shift adds), then drag the path they travel |
 | **L** | Link mode: click a stroke, then the ghost it continues; repeat (Esc leaves) |
