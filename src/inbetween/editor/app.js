@@ -17,7 +17,7 @@ const S = {
   gen: { frames: {}, stale: true, method: null, metrics: null },
   ui: {
     frame: 0, tool: "brush", sel: new Set(), onion: true, preview: false,
-    playing: false, color: "#0d0d0d", picking: null, linkTarget: null,
+    playing: false, inkColor: true, color: "#0d0d0d", picking: null, linkTarget: null,
     suggest: null, spaceHand: false, busy: false, linkFirst: null,
   },
   view: { scale: 1, ox: 0, oy: 0, fit: true },
@@ -218,7 +218,7 @@ function strokeOnto(g, s, opts) {
   return pts;
 }
 function cssColor(c) {
-  if (S.cfg.ink) return "#111";
+  if (S.cfg.ink && !S.ui.inkColor) return "#111";
   return `rgb(${c.map((v) => Math.round(v * 255)).join(",")})`;
 }
 function hexToRgb(h) { return [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255); }

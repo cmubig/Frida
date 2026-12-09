@@ -174,3 +174,5 @@ textarea.notes { width: 100%; box-sizing: border-box; font: inherit; font-size: 
 #tllayers .lrename { flex: 1; font: inherit; min-width: 0; }
 #tllayers .addlayer { display: block; width: calc(100% - 12px); margin: 6px; padding: 4px; background: #333; color: var(--text); border: 1px dashed #666; border-radius: 4px; cursor: pointer; font: inherit; }
 #tllayers .addlayer:hover { background: #3b4a60; border-color: #4aa3ff; }
+.viewtoggle { margin-left: 6px; background: transparent; color: var(--dim); border: 1px solid #555; border-radius: 4px; padding: 2px 10px; font: inherit; cursor: pointer; }
+.viewtoggle.on { background: #1e78e6; color: #fff; border-color: #1e78e6; }

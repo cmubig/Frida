@@ -664,3 +664,20 @@ def test_onion_eyedropper_hatch(ed):
     n0 = ed.ev(f"S.doc.shape_strokes['{b}'].length")
     ed.ev("""(() => { const el = document.querySelector('[data-obj="spacing"]'); el.value = 10; el.dispatchEvent(new Event('input')); el.dispatchEvent(new Event('change')); })()""")
     ed.pg.wait_for_function(f"S.doc.shape_strokes['{b}'].length < {n0}", timeout=60000)
+
+
+def test_stroke_colour_shows_in_ink_mode(ed):
+    """The Strokes view shows each stroke in its shape's colour even with the marker setup
+    (the robot still draws black); the Colour button switches it off."""
+    ed.ev("S.cfg.ink = true; syncViewButtons()")                          # the marker setup
+    assert ed.ev("!document.getElementById('inkcolor').hidden")
+    sid = ed.ellipse((0.2, 0.3), (0.4, 0.6))
+    ed.ev(f"shapeById('{sid}').color = [0.1, 0.5, 0.9]; changed()")
+    ed.convert(sid)
+    ed.pg.click('[data-view="strokes"]'); ed.wait_frames()
+    cols = lambda: ed.ev(f"S.ui.shapeFrames[0].slice(0, 6).map(s => cssColor(s.color))")  # noqa: E731
+    assert all(c != "#111" and c.startswith("rgb(") for c in cols())
+    ed.pg.click("#inkcolor")
+    assert cols() == ["#111"] * 6
+    ed.pg.click("#inkcolor")
+    assert all(c.startswith("rgb(") for c in cols())

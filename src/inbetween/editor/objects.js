@@ -959,10 +959,12 @@ function bindObjects(body) {
 }
 function syncViewButtons() {
   document.querySelectorAll("[data-view]").forEach((b) => b.classList.toggle("on", b.dataset.view === S.ui.view));
+  $("inkcolor").classList.toggle("on", !!S.ui.inkColor); $("inkcolor").hidden = !S.cfg.ink; // with paint the colours always show
   document.querySelectorAll('.tool[data-tool="ellipse"], .tool[data-tool="rect"], .tool[data-tool="pipette"]').forEach((b) => { b.hidden = S.ui.view !== "objects"; });
   document.querySelectorAll('.tool[data-tool="motion"], .tool[data-tool="link"]').forEach((b) => { b.hidden = S.ui.view !== "strokes"; });
 }
 document.querySelectorAll("[data-view]").forEach((b) => b.addEventListener("click", () => setView(b.dataset.view)));
+$("inkcolor").addEventListener("click", () => { S.ui.inkColor = !S.ui.inkColor; syncViewButtons(); renderAll(); });
 
 // ------------------------------------------------ motion of a shape's span ---
 function motionProps(sh) { // the span around this frame: extra turns and the travel path, as numbers the animator can set
