@@ -22,7 +22,8 @@ const S = {
   },
   view: { scale: 1, ox: 0, oy: 0, fit: true },
   hist: { undo: [], redo: [] },
-  previewCache: new Map(),
+  // FRIDA side-panel paint preview (low-res raw RGB from /api/render).
+  frida: { cache: new Map(), key: null, gen: 0, ready: false, busy: false },
   // Reference layer: the animator's own frames (PNG sequence or video), shown under the
   // drawing for tracing. Never painted, exported or saved in the keyframe file.
   ref: { images: [], name: "", visible: true, opacity: 0.35, offset: 0 },
@@ -115,7 +116,7 @@ function pushUndo() {
   S.hist.redo = [];
 }
 function markStale() { if (Object.keys(S.gen.frames).length) S.gen.stale = true; }
-function changed() { markStale(); render(); }
+function changed() { markStale(); render(); if (S.ui.preview) scheduleFridaPreview(); }
 
 // Apply fn to a stroke on the current frame (keys directly; in-betweens pin it).
 function mutateStroke(id, fn) {
@@ -260,10 +261,8 @@ function render() {
                       alpha: target ? 0.8 : lonely ? 0.55 : (candidates.has(s.id) ? 0.45 : 0.22), minWidth: 1.5 });
     }
   }
-  // drawing or paint preview
-  const pv = S.ui.preview && previewFor(c.strokes);
-  if (pv) ctx.drawImage(pv, S.view.ox, S.view.oy, paperW(), paperH());
-  else for (const s of c.strokes) drawStroke(s, links && links.unlinked.has(s.id) ? { color: WARN } : {});
+  // vector drawing stays on the main stage; FRIDA paint is the side panel
+  for (const s of c.strokes) drawStroke(s, links && links.unlinked.has(s.id) ? { color: WARN } : {});
   if (typeof drawObjects === "function") { if (S.ui.view === "objects") drawObjects(f); else drawShapeStrokes(f); }
   if (S.ui.tool === "link" && links) drawLinks(links);
   if (c.mode === "held") { // dim held frames like a static frame in Animate
@@ -373,7 +372,7 @@ async function importReference(files) {
 const WARN = "rgb(226,62,87)";
 function linkState(f, always = false) { // null unless onion skin shows the ghosts (or always)
   const k = keyAt(f), pk = prevKey(f);
-  if (!k || !pk || (!always && (!S.ui.onion || S.ui.preview))) return null;
+  if (!k || !pk || (!always && !S.ui.onion)) return null;
   const span = `${pk.frame}-${f}`;
   const prevIds = new Set(pk.strokes.map((s) => s.id)), mine = new Set(k.strokes.map((s) => s.id));
   const intended = new Set(k.strokes.filter((s) => trimMode(span, s.id) === "draw_on").map((s) => s.id));
@@ -837,25 +836,166 @@ function drawLive(pts, pending) {
 // Lightest touch = lightest clearly visible line (matches fit.py's pressure_to_z).
 const pressureToZ = (p) => (S.cfg.line_z_min ?? S.cfg.visible_z_min) + (0.95 - (S.cfg.line_z_min ?? S.cfg.visible_z_min)) * clamp(p, 0, 1);
 
-// Exact stroke-model render from the server, cached per drawing.
-let previewTimer = null;
-function previewFor(strokes) {
-  const key = JSON.stringify(strokes);
-  const hit = S.previewCache.get(key);
-  if (hit instanceof Image && hit.complete) return hit;
-  if (!hit) {
-    S.previewCache.set(key, "pending");
-    clearTimeout(previewTimer);
-    previewTimer = setTimeout(async () => {
-      try {
-        const { png } = await api("/api/render", { strokes, height: Math.round(Math.min(768, paperH() * 1.5)) });
-        const img = new Image(); img.onload = render; img.src = png;
-        if (S.previewCache.size > 200) S.previewCache.clear();
-        S.previewCache.set(key, img);
-      } catch (e) { S.previewCache.delete(key); toast("Preview failed: " + e.message); }
-    }, 150);
+// FRIDA side panel: low-res raw RGB from the stroke model (may lag; main stage stays vector).
+const FRIDA_HEIGHT = 256;
+let fridaTimer = null;
+const fridaCv = () => $("frida");
+const fridaCtx = () => fridaCv().getContext("2d");
+
+function paintStrokesForFrida(f) {
+  // Same set export would paint: drawn strokes + shape-attached strokes.
+  const drawn = content(f).strokes;
+  const fromShapes = (typeof genStrokes === "function") ? genStrokes(f) : [];
+  return [...drawn, ...fromShapes].sort((a, b) => (a.order - b.order) || a.id.localeCompare(b.id));
+}
+
+function setFridaPane(on) {
+  const split = $("stagesplit"), pane = $("fridapane");
+  const wasOn = split.classList.contains("frida-open");
+  split.classList.toggle("frida-open", on);
+  pane.hidden = !on;
+  if (!on) {
+    if (!wasOn) return;
+    clearTimeout(fridaTimer);
+    S.frida.cache.clear();
+    S.frida.key = null;
+    S.frida.ready = false;
+    S.frida.busy = false;
+    $("fridastatus").textContent = "";
+    resizeStage();
+    return;
   }
-  return null;
+  if (!wasOn) {
+    // layout isn't ready in this same turn; size after reflow
+    requestAnimationFrame(() => {
+      resizeFrida();
+      resizeStage();
+      scheduleFridaPreview();
+    });
+  }
+}
+
+function resizeFrida() {
+  if (!$("fridapane") || $("fridapane").hidden) return;
+  const box = $("fridastage").getBoundingClientRect(), d = devicePixelRatio || 1;
+  if (box.width < 2 || box.height < 2) return; // not laid out yet
+  const cv = fridaCv();
+  const w = Math.max(1, Math.round(box.width * d)), h = Math.max(1, Math.round(box.height * d));
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+  paintFridaFrame(); // redraw letterboxed image after resize
+}
+
+function paintFridaFrame(imgData) {
+  const pane = $("fridapane");
+  if (!pane || pane.hidden) return;
+  const box = $("fridastage").getBoundingClientRect();
+  if (box.width < 2 || box.height < 2) return;
+  const cv = fridaCv(), g = fridaCtx(), d = devicePixelRatio || 1;
+  const dw = Math.max(1, Math.round(box.width * d)), dh = Math.max(1, Math.round(box.height * d));
+  if (cv.width !== dw || cv.height !== dh) { cv.width = dw; cv.height = dh; }
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.clearRect(0, 0, dw, dh);
+  g.setTransform(d, 0, 0, d, 0, 0);
+  g.fillStyle = "#3a3a3a";
+  g.fillRect(0, 0, box.width, box.height);
+  const hit = imgData || S.frida.cache.get(S.frida.key);
+  if (!hit) {
+    // empty paper placeholder matching stage aspect
+    const ar = aspect();
+    let pw = box.width * 0.88, ph = pw / ar;
+    if (ph > box.height * 0.88) { ph = box.height * 0.88; pw = ph * ar; }
+    const ox = (box.width - pw) / 2, oy = (box.height - ph) / 2;
+    g.fillStyle = "#fff";
+    g.fillRect(ox, oy, pw, ph);
+    return;
+  }
+  const ar = hit.width / hit.height;
+  let pw = box.width * 0.92, ph = pw / ar;
+  if (ph > box.height * 0.92) { ph = box.height * 0.92; pw = ph * ar; }
+  const ox = (box.width - pw) / 2, oy = (box.height - ph) / 2;
+  // blit via an offscreen canvas so we can scale the ImageData
+  let off = paintFridaFrame._off;
+  if (!off) off = paintFridaFrame._off = document.createElement("canvas");
+  if (off.width !== hit.width || off.height !== hit.height) {
+    off.width = hit.width; off.height = hit.height;
+  }
+  off.getContext("2d").putImageData(hit, 0, 0);
+  g.imageSmoothingEnabled = true;
+  g.drawImage(off, ox, oy, pw, ph);
+}
+
+function scheduleFridaPreview() {
+  if (!S.ui.preview || S.ui.busy) return;
+  // Shape-attached strokes need a placement pass before they exist per frame.
+  if (typeof fetchShapeFrames === "function" && !S.ui.shapeFramesOk &&
+      (S.doc.shapes || []).some((sh) => (S.doc.shape_strokes[sh.id] || []).length)) {
+    fetchShapeFrames();
+    $("fridastatus").textContent = "placing…";
+    return;
+  }
+  const strokes = paintStrokesForFrida(S.ui.frame);
+  if (!strokes.length) {
+    S.frida.key = "[]";
+    S.frida.ready = true;
+    S.frida.busy = false;
+    paintFridaFrame(null);
+    const nShapes = (S.doc.shapes || []).length;
+    $("fridastatus").textContent = nShapes
+      ? "no robot strokes — convert shapes"
+      : "no strokes";
+    return;
+  }
+  const key = JSON.stringify(strokes);
+  if (key === S.frida.key && S.frida.cache.has(key)) {
+    paintFridaFrame(S.frida.cache.get(key));
+    S.frida.ready = true;
+    $("fridastatus").textContent = S.frida.busy ? "updating…" : "";
+    return;
+  }
+  clearTimeout(fridaTimer);
+  $("fridastatus").textContent = "updating…";
+  fridaTimer = setTimeout(() => fetchFridaPreview(key, strokes), 150);
+}
+
+async function fetchFridaPreview(key, strokes) {
+  if (!S.ui.preview || S.ui.busy) return;
+  const gen = ++S.frida.gen;
+  S.frida.busy = true;
+  $("fridastatus").textContent = "updating…";
+  try {
+    const res = await fetch("/api/render", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ strokes, height: FRIDA_HEIGHT, format: "rgb" }),
+    });
+    if (!res.ok) {
+      let msg = res.statusText;
+      try { msg = (await res.json()).error || msg; } catch (_) {}
+      throw new Error(msg);
+    }
+    const w = +res.headers.get("X-Width"), h = +res.headers.get("X-Height");
+    const buf = new Uint8ClampedArray(await res.arrayBuffer());
+    if (buf.length !== w * h * 3) throw new Error(`bad RGB size ${buf.length} for ${w}x${h}`);
+    // ImageData wants RGBA
+    const rgba = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0, j = 0; i < buf.length; i += 3, j += 4) {
+      rgba[j] = buf[i]; rgba[j + 1] = buf[i + 1]; rgba[j + 2] = buf[i + 2]; rgba[j + 3] = 255;
+    }
+    const img = new ImageData(rgba, w, h);
+    if (gen !== S.frida.gen) return; // a newer request is in flight
+    if (S.frida.cache.size > 40) S.frida.cache.clear();
+    S.frida.cache.set(key, img);
+    S.frida.key = key;
+    S.frida.ready = true;
+    paintFridaFrame(img);
+  } catch (e) {
+    if (gen === S.frida.gen) toast("FRIDA preview failed: " + e.message);
+  } finally {
+    if (gen === S.frida.gen) {
+      S.frida.busy = false;
+      $("fridastatus").textContent = "";
+    }
+  }
 }
 
 // ------------------------------------------------------------ hit tests ---
@@ -1751,7 +1891,17 @@ const cmds = {
     S.ref.images.forEach((b) => b.close && b.close());
     Object.assign(S.ref, { images: [], name: "", offset: 0 }); renderAll(); toast("Reference removed.");
   },
-  togglePreview() { S.ui.preview = !S.ui.preview; renderAll(); },
+  togglePreview() {
+    S.ui.preview = !S.ui.preview;
+    if (S.ui.preview) {
+      const n = paintStrokesForFrida(S.ui.frame).length;
+      const nShapes = (S.doc.shapes || []).length;
+      if (!n && nShapes) {
+        toast("FRIDA paints robot strokes. Convert shapes to strokes, or draw in the Strokes view.");
+      }
+    }
+    renderAll();
+  },
   insertFrame() { // F5: add a frame here, pushing later frames right (adjusts timing)
     pushUndo(); const f = S.ui.frame;
     for (const k of keys()) if (k.frame > f) k.frame++;
@@ -1936,7 +2086,10 @@ async function generate() {
   doc.paths = doc.paths.map((p) => { const k = pathKeys(p); return k ? { ...p, ids: p.ids.filter((id) => (inKey(k[0], id) && inKey(k[1], id)) || trimmedIn(p.span, id)) } : null; })
                        .filter((p) => p && p.ids.some((id) => inKey(pathKeys(p)[0], id) && inKey(pathKeys(p)[1], id)));
   S.ui.busy = true; $("tl-generate").disabled = true;
-  status(method === "refined" ? "Creating in-betweens and refining for the painted look…" : "Creating in-betweens…");
+  clearTimeout(fridaTimer); // don't let FRIDA preview requests fight the server lock
+  status(method === "refined"
+    ? "Creating in-betweens and refining (can take a bit; watch the server terminal)…"
+    : "Creating in-betweens…");
   try {
     const res = await api("/api/inbetween", { doc, method });
     const frames = {};
@@ -2322,7 +2475,7 @@ function showShortcuts() {
     ["Alt+click ghost", "Brush: choose which ghost the next stroke traces"], ["H / Space", "Hand tool / temporary pan"], ["Z", "Zoom tool (Alt+click zooms out)"],
     ["F5 / Shift+F5", "Insert / remove frame (timing)"], ["F6", "Insert keyframe (copy the drawing)"], ["F7", "Insert blank keyframe (trace over onion skin)"],
     ["Shift+F6", "Clear keyframe"], ["Ctrl+Enter", "Create in-betweens"], ["Enter", "Play / stop"], [", / .", "Previous / next frame"],
-    ["Shift+, / Shift+.", "Previous / next keyframe"], ["O", "Onion skin"], ["R", "Reference layer on / off (File > Import Reference Frames)"], ["P", "Paint preview (stroke model)"], ["Del", "Delete stroke, or unpin on an in-between"],
+    ["Shift+, / Shift+.", "Previous / next keyframe"], ["O", "Onion skin"], ["R", "Reference layer on / off (File > Import Reference Frames)"], ["P", "FRIDA paint panel (stroke model, side panel)"], ["Del", "Delete stroke, or unpin on an in-between"],
     ["Ctrl+Z / Ctrl+Shift+Z", "Undo / redo"], ["Ctrl+C / Ctrl+X / Ctrl+V", "Copy / cut / paste (pasted strokes are new)"],
     ["Ctrl+Shift+V", "Paste in place (keeps stroke identity if the keyframe doesn't have it)"], ["Ctrl+D", "Duplicate"], ["Ctrl+S / Ctrl+O", "Save / open keyframes"], ["Ctrl+= / Ctrl+- / Ctrl+0", "Zoom in / out / fit"]];
   $("modalbody").innerHTML = `<h3>Keyboard Shortcuts</h3><table>${rows.map((r) => `<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join("")}</table>`;
@@ -2336,6 +2489,7 @@ function renderAll() {
   document.querySelectorAll(".tool").forEach((b) => b.classList.toggle("active", b.dataset.tool === S.ui.tool));
   $("tl-onion").classList.toggle("on", S.ui.onion);
   $("tl-preview").classList.toggle("on", S.ui.preview);
+  setFridaPane(S.ui.preview);
   const hasRef = S.ref.images.length > 0;
   $("tl-ref").classList.toggle("on", hasRef && S.ref.visible);
   $("tl-ref").textContent = hasRef ? "Reference" : "Reference…";
@@ -2344,6 +2498,7 @@ function renderAll() {
   $("tl-frame").textContent = S.ui.frame + 1;
   $("docname").textContent = (S.doc.editor.name || "Untitled") + (S.gen.stale && Object.keys(S.gen.frames).length ? " · in-betweens out of date" : "");
   render(); renderTimeline(); renderProps();
+  if (S.ui.preview) scheduleFridaPreview();
 }
 
 // timeline bar
@@ -2360,7 +2515,11 @@ $("refinput").addEventListener("change", (e) => { const files = [...e.target.fil
 $("tl-generate").onclick = () => generate();
 $("tl-fps").onchange = (e) => { S.doc.editor.fps = clamp(+e.target.value || 8, 1, 60); if (S.ui.playing) { stop(); play(); } };
 $("zoomsel").onchange = (e) => { if (e.target.value) zoomTo(e.target.value); };
-window.addEventListener("resize", resizeStage);
+window.addEventListener("resize", () => { resizeStage(); resizeFrida(); });
+// FRIDA pane size changes when the split opens or the window resizes.
+if (typeof ResizeObserver !== "undefined") {
+  new ResizeObserver(() => { if (S.ui.preview) resizeFrida(); }).observe($("fridastage"));
+}
 
 // ------------------------------------------------------------ boot ---
 (async function boot() {

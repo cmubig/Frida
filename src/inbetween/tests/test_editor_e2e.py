@@ -407,9 +407,9 @@ def test_motion_path(server, tmp_path):
         assert lift > 0.15  # it went up the arc, not along the straight line
         assert pg.evaluate("S.doc.keys.map(k => k.strokes.length)") == [2, 2]
 
-        pg.evaluate("goto(4)")  # Paint Preview renders the moved group
+        pg.evaluate("goto(4)")  # FRIDA side panel renders the moved group
         pg.keyboard.press("p")
-        pg.wait_for_function("[...S.previewCache.values()].some(v => v instanceof Image && v.complete)", timeout=60000)
+        pg.wait_for_function("S.ui.preview && S.frida.ready && !S.frida.busy", timeout=60000)
         pg.keyboard.press("p")
         frames = pg.evaluate("framesForExport()")  # Export Robot Frames
         f4 = {s["id"]: s for s in frames["frames"][4]["strokes"]}
@@ -512,7 +512,7 @@ def test_new_keyframe_keeps_span_ease(server):
 
 def test_draw_on(server, tmp_path):
     """A new stroke set to Draw on (Properties > Appears) is drawn progressively on the
-    in-betweens, moving with its motion-path group, through Paint Preview and both exports;
+    in-betweens, moving with its motion-path group, through the FRIDA panel and both exports;
     its trim follows F5, F6 splits and clearing / deleting like motion paths."""
     import pickle
     import zipfile
@@ -573,9 +573,9 @@ def test_draw_on(server, tmp_path):
             return [at(keyAt(8).strokes), at(S.gen.frames[6].strokes)]; }})()""")
         assert math.hypot(off[0][0] - off[1][0], off[0][1] - off[1][1]) < 0.01
 
-        pg.evaluate("goto(5)")  # Paint Preview renders the partial stroke
+        pg.evaluate("goto(5)")  # FRIDA side panel renders the partial stroke
         pg.keyboard.press("p")
-        pg.wait_for_function("[...S.previewCache.values()].some(v => v instanceof Image && v.complete)", timeout=60000)
+        pg.wait_for_function("S.ui.preview && S.frida.ready && !S.frida.busy", timeout=60000)
         pg.keyboard.press("p")
         frames = pg.evaluate("framesForExport()")  # Export Robot Frames
         assert line in [s["id"] for s in frames["frames"][5]["strokes"]]

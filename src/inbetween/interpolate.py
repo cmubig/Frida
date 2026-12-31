@@ -152,7 +152,7 @@ def interp_arc(A: Stroke, B: Stroke, t: float, r: Renderer) -> Stroke:
     s.a = A.a + wrap_angle(B.a - A.a) * t
 
     with torch.no_grad():
-        pa, pb = stroke_tensors(A), stroke_tensors(B)
+        pa, pb = stroke_tensors(A, r.device), stroke_tensors(B, r.device)
         ca = r.to_metric(r.path_canvas(pa))  # (32, 2) metric (y, x)
         cb = r.to_metric(r.path_canvas(pb))
         # Work in (x, y) with y down; the spiral's rotation is measured from
@@ -166,8 +166,8 @@ def interp_arc(A: Stroke, B: Stroke, t: float, r: Renderer) -> Stroke:
         start_t = _spiral(ca[0], cb[0], alpha, rho, t)  # desired start point (x, y) metric
 
         # Place the interpolated stroke so its start lands on the spiral.
-        ps = stroke_tensors(s)
-        zero = torch.zeros(1)
+        ps = stroke_tensors(s, r.device)
+        zero = torch.zeros(1, device=r.device)
         c0 = r.path_canvas(ps, xt=zero, yt=zero)[0]  # (y, x) proportions with no offset
         target = r.from_metric(torch.stack([start_t[1], start_t[0]]))
         s.yt = float(target[0] - c0[0])

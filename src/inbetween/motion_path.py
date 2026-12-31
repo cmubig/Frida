@@ -53,7 +53,7 @@ Point = Tuple[float, float]
 def anchor(strokes: Seq[Stroke], r: Renderer) -> Point:
     """Mean of the strokes' centres (mean of each stroke's path points), canvas proportions (x, y)."""
     with torch.no_grad():
-        cs = [r.path_canvas(stroke_tensors(s)).mean(dim=0) for s in strokes]  # (y, x)
+        cs = [r.path_canvas(stroke_tensors(s, r.device)).mean(dim=0) for s in strokes]  # (y, x)
         c = torch.stack(cs).mean(dim=0)
     return float(c[1]), float(c[0])
 
@@ -143,7 +143,7 @@ def spin_group(group: List[Stroke], centre: Point, theta: float, r: Renderer) ->
     R = torch.tensor([[math.cos(theta), math.sin(theta)], [-math.sin(theta), math.cos(theta)]])  # (y, x), y down
     for s in group:
         with torch.no_grad():
-            yx = r.to_metric(r.path_canvas(stroke_tensors(s)))
+            yx = r.to_metric(r.path_canvas(stroke_tensors(s, r.device)))
         moved = r.from_metric((yx - c) @ R.T + c)
         n = fit_pose(r, s, moved)
         s.xt, s.yt, s.a = n.xt, n.yt, n.a

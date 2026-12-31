@@ -201,8 +201,9 @@ removes one, as in Animate. **Enter** plays, **, / .** step frames,
 **Shift+, / Shift+.** jump between keys; the FPS box sets playback speed.
 After any change the span is dashed ("out of date"): press Ctrl+Enter again.
 
-**Step 4. Paint Preview (P).** Shows what the robot's marker is predicted to
-paint (soft edges, real line widths), instead of the clean vector view.
+**Step 4. Paint Preview (P).** Opens a FRIDA side panel with what the robot's
+marker is predicted to paint (soft edges, real line widths). The main stage
+stays the fast vector view so you can keep editing while the panel catches up.
 
 ![Paint Preview of frame 5](img/13-paint-preview.png)
 
@@ -349,7 +350,7 @@ Press **?** in the editor for this list.
 | **Shift+, / Shift+.** | Previous / next keyframe |
 | **O** | Onion skin on / off |
 | **R** | Reference layer on / off |
-| **P** | Paint Preview on / off |
+| **P** | FRIDA paint panel on / off |
 | **Del** | Delete selected strokes (on an in-between: unpin) |
 | **Esc** | Deselect (in Link mode: leave it) |
 | **Ctrl+A** | Select all |

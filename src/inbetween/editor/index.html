@@ -110,7 +110,13 @@
           <option value="2">200%</option><option value="4">400%</option>
         </select></label>
       </div>
-      <div id="stage"><canvas id="canvas"></canvas><div id="toast"></div></div>
+      <div id="stagesplit">
+        <div id="stage"><canvas id="canvas"></canvas><div id="toast"></div></div>
+        <aside id="fridapane" hidden>
+          <div id="fridabar"><span>FRIDA</span><span id="fridastatus"></span></div>
+          <div id="fridastage"><canvas id="frida"></canvas></div>
+        </aside>
+      </div>
     </section>
 
     <!-- Properties panel -->
@@ -133,7 +139,7 @@
       <label class="tlfield">FPS <input id="tl-fps" type="number" min="1" max="60" value="8"></label>
       <span class="sep"></span>
       <button id="tl-onion" class="toggle" title="Onion Skin (O): show neighboring keyframes as ghosts">Onion Skin</button>
-      <button id="tl-preview" class="toggle" title="Paint Preview (P): show the stroke model's predicted painting">Paint Preview</button>
+      <button id="tl-preview" class="toggle" title="FRIDA paint panel (P): side panel with the stroke model's predicted painting">Paint Preview</button>
       <button id="tl-ref" class="toggle" title="Reference layer (R): the animator's frames under the drawing, for tracing. Never painted or exported.">Reference…</button>
       <input id="tl-refop" type="range" min="0" max="100" step="1" value="35" title="Reference opacity" hidden>
       <span class="sep"></span>

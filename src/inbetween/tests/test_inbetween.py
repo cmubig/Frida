@@ -556,3 +556,36 @@ def test_spacing_chart_ease():
                               "edits": [], "timing": {"0-4": chart}})
     te = eased_time(seq)
     assert [round(te[f], 6) for f in range(5)] == [0, 0.5, 0.75, 0.875, 1]
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
+def test_editor_refined_inbetween_on_cuda(seq):
+    """The editor's Create In-betweens path (arc + light refine) must run on CUDA
+    without CPU/GPU tensor mismatches — regression for the FRIDA preview device work."""
+    import json
+    from inbetween.app import RawBody, State, make_handler
+
+    r = Renderer(CACHE, render_height=256, response="model", device="cuda")
+    warnings = []
+    frames = interpolate(seq, "arc", r, warnings)
+    frames, _ = refine(seq, frames, r, RefineConfig(verbose=False, search_steps=21, iters=12), ink=True)
+    assert len(frames) == 11
+    img = r.render_frame(list(frames[5].strokes.values()))
+    assert img.device.type == "cuda"
+    assert img.shape[-1] == 3
+
+    state = State(CACHE, "model", ink=True, device="cuda")
+    Handler = make_handler(state)
+    with open(os.path.join(EX, "bend.json")) as f:
+        doc = json.load(f)
+
+    class H:
+        path = "/api/inbetween"
+
+    out = Handler.route(H(), {"doc": doc, "method": "refined"})
+    assert len(out["frames"]) == 11 and "metrics" in out
+    H.path = "/api/render"
+    raw = Handler.route(H(), {"strokes": out["frames"][5]["strokes"], "height": 256, "format": "rgb"})
+    assert isinstance(raw, RawBody)
+    w, h = int(raw.headers["X-Width"]), int(raw.headers["X-Height"])
+    assert len(raw.data) == w * h * 3

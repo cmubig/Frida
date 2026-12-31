@@ -90,10 +90,13 @@ class Renderer:
         """Render a batch of strokes given as tensor dicts. Returns (B, H, W) darkness.
 
         xt/yt/a override every stroke's pose (used for canonical renders)."""
-        paths = torch.stack([self.apply_response(self.path(p)) for p in plist])
-        xts = torch.cat([p["xt"].reshape(1) for p in plist]) if xt is None else xt
-        yts = torch.cat([p["yt"].reshape(1) for p in plist]) if yt is None else yt
-        th = torch.cat([p["a"].reshape(1) for p in plist]) if a is None else a
+        to = lambda t: t.to(self.device) if torch.is_tensor(t) else t
+        paths = torch.stack([self.apply_response(self.path(p)) for p in plist]).to(self.device)
+        xts = to(torch.cat([p["xt"].reshape(1) for p in plist]) if xt is None else xt)
+        yts = to(torch.cat([p["yt"].reshape(1) for p in plist]) if yt is None else yt)
+        th = to(torch.cat([p["a"].reshape(1) for p in plist]) if a is None else a)
+        if grid is not None:
+            grid = to(grid)
         return self.model(paths, xts, yts, th, grid=grid)
 
     # -- convenience ----------------------------------------------------------
@@ -123,12 +126,13 @@ class Renderer:
 
     def path_canvas(self, p: dict, xt=None, yt=None, a=None) -> torch.Tensor:
         """Stroke path in canvas proportions (32, 2) ordered (y, x)."""
-        path = self.path(p)[None]
+        to = lambda t: t.to(self.device) if torch.is_tensor(t) else t
+        path = self.path(p)[None].to(self.device)
         return self.model.trajectory_proportions(
             path,
-            p["xt"] if xt is None else xt,
-            p["yt"] if yt is None else yt,
-            p["a"] if a is None else a,
+            to(p["xt"] if xt is None else xt),
+            to(p["yt"] if yt is None else yt),
+            to(p["a"] if a is None else a),
         )[0]
 
     def pixel_area_m2(self, grid_h_prop: float, grid_w_prop: float, ny: int, nx: int) -> float:

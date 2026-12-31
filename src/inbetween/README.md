@@ -134,7 +134,8 @@ shortcuts (press `?` in the editor for the full list).
   if it is in one, otherwise with the nearest stroke that is in both
   keyframes. Pieces shorter than FRIDA's minimum stroke length (2.5 mm) are
   left out.
-- **Paint Preview (P)** shows the stroke model's predicted painting.
+- **Paint Preview (P)** opens a FRIDA side panel with the stroke model's
+  predicted painting (low-res raw RGB); the main stage stays vector.
 - **Drag and drop** the animator's frames (PNGs, a folder of them, or a video)
   onto the editor, or click the Reference layer box in Properties, or use
   **File > Import Reference Frames**. This loads the animator's own frames (a PNG

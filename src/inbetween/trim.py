@@ -69,7 +69,7 @@ def _interp(s: torch.Tensor, s_knots: torch.Tensor, values: torch.Tensor) -> tor
 def complete_profile(s: Stroke, r: Renderer) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """The painted path of a stroke in stroke-local meters: (32, 2) xy, (32,) z, (32,) arc length."""
     with torch.no_grad():
-        path = r.path(stroke_tensors(s))
+        path = r.path(stroke_tensors(s, r.device))
     return path[:, :2], path[:, 2], _arc(path[:, :2])
 
 
@@ -155,8 +155,8 @@ def _metric_xy(r: Renderer, prop_yx: torch.Tensor) -> torch.Tensor:
 
 def _canvas_path_xy(s: Stroke, r: Renderer, **pose) -> torch.Tensor:
     with torch.no_grad():
-        p = stroke_tensors(s)
-        pose = {k: torch.tensor([float(v)]) for k, v in pose.items()}
+        p = stroke_tensors(s, r.device)
+        pose = {k: torch.tensor([float(v)], device=r.device) for k, v in pose.items()}
         return _metric_xy(r, r.path_canvas(p, **pose))
 
 

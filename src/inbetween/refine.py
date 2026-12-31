@@ -59,12 +59,13 @@ class RefineConfig:
 
 def _canonical_setup(r: Renderer, chain: List[dict], cfg: RefineConfig):
     """Fixed canonical pose + square window for one stroke across its frames."""
+    dev = r.device
     with torch.no_grad():
-        center, zero = torch.tensor([0.5]), torch.zeros(1)
+        center, zero = torch.tensor([0.5], device=dev), torch.zeros(1, device=dev)
         offsets, pts = [], []
         for p in chain:
             c = r.path_canvas(p, xt=center, yt=center, a=zero)  # (32, 2) (y, x)
-            offsets.append(c.mean(0) - torch.tensor([0.5, 0.5]))  # centroid -> center
+            offsets.append(c.mean(0) - torch.tensor([0.5, 0.5], device=dev))  # centroid -> center
             pts.append(c - offsets[-1])
         m = r.to_metric(torch.cat(pts))
         lo, hi = m.min(0).values - cfg.margin_m, m.max(0).values + cfg.margin_m
@@ -72,16 +73,17 @@ def _canonical_setup(r: Renderer, chain: List[dict], cfg: RefineConfig):
         mid = (lo + hi) / 2
         lo_p, hi_p = r.from_metric(mid - half), r.from_metric(mid + half)
         n = cfg.window_px
-        gy, gx = torch.meshgrid(torch.linspace(float(lo_p[0]), float(hi_p[0]), n),
-                                torch.linspace(float(lo_p[1]), float(hi_p[1]), n), indexing="ij")
+        gy, gx = torch.meshgrid(torch.linspace(float(lo_p[0]), float(hi_p[0]), n, device=dev),
+                                torch.linspace(float(lo_p[1]), float(hi_p[1]), n, device=dev), indexing="ij")
         grid = torch.stack([gy, gx], -1).view(1, 1, n, n, 2)
-    poses = [(torch.tensor([0.5]) - o[1:2], torch.tensor([0.5]) - o[0:1]) for o in offsets]  # (xt, yt)
+    poses = [(torch.tensor([0.5], device=dev) - o[1:2], torch.tensor([0.5], device=dev) - o[0:1])
+             for o in offsets]  # (xt, yt)
     return grid, poses
 
 
 def _render_canonical(r: Renderer, p: dict, grid, pose) -> torch.Tensor:
     xt, yt = pose
-    return r.render_params([p], grid=grid, xt=xt, yt=yt, a=torch.zeros(1))[0]
+    return r.render_params([p], grid=grid, xt=xt, yt=yt, a=torch.zeros(1, device=r.device))[0]
 
 
 def width_profile(r: Renderer, p: dict, grid, pose, cfg: RefineConfig) -> torch.Tensor:
@@ -89,12 +91,13 @@ def width_profile(r: Renderer, p: dict, grid, pose, cfg: RefineConfig) -> torch.
     darkness integrated along a line perpendicular to the path."""
     img = _render_canonical(r, p, grid, pose)  # (n, n)
     xt, yt = pose
-    m = r.to_metric(r.path_canvas(p, xt=xt, yt=yt, a=torch.zeros(1)))  # (32, 2) metric (y, x)
-    idx = torch.linspace(2, m.shape[0] - 3, cfg.profile_points).round().long()
+    m = r.to_metric(r.path_canvas(p, xt=xt, yt=yt, a=torch.zeros(1, device=r.device)))  # (32, 2) metric (y, x)
+    dev = m.device
+    idx = torch.linspace(2, m.shape[0] - 3, cfg.profile_points, device=dev).round().long()
     tang = m[idx + 1] - m[idx - 1]
     tang = tang / tang.norm(dim=1, keepdim=True).clamp_min(1e-9)
     normal = torch.stack([-tang[:, 1], tang[:, 0]], -1)
-    off = torch.linspace(-cfg.profile_half_m, cfg.profile_half_m, cfg.profile_samples)
+    off = torch.linspace(-cfg.profile_half_m, cfg.profile_half_m, cfg.profile_samples, device=dev)
     pts = r.from_metric(m[idx][:, None, :] + off[None, :, None] * normal[:, None, :])  # (K, M, 2)
     lo_y, lo_x = grid[0, 0, 0, 0, 0], grid[0, 0, 0, 0, 1]
     hi_y, hi_x = grid[0, 0, -1, 0, 0], grid[0, 0, 0, -1, 1]
@@ -139,7 +142,7 @@ def _fit_pressure(r, p, target_mm, grid, pose, cfg, min_z, ink):
     loss_of = lambda z: (((width_profile(r, {**p, "z": z}, grid, pose, cfg) / 1e-3) - target_mm) ** 2).mean()
     with torch.no_grad():  # coarse: shift all pressure values together
         best = (float("inf"), z0)
-        for d in torch.linspace(-0.6, 0.6, cfg.search_steps):
+        for d in torch.linspace(-0.6, 0.6, cfg.search_steps, device=z0.device):
             z = _clamp_z(z0 + d, min_z, ink)
             l = float(loss_of(z) + cfg.w_z_prior * ((z - z0) ** 2).mean())
             if l < best[0]:
@@ -168,7 +171,7 @@ def refine(seq: Sequence, frames: List[Frame], r: Renderer, cfg: RefineConfig = 
     report = {}
 
     for sid, run in _chains(frames):
-        ps = [stroke_tensors(frames[fi].strokes[sid]) for fi in run]
+        ps = [stroke_tensors(frames[fi].strokes[sid], r.device) for fi in run]
         grid, poses = _canonical_setup(r, ps, cfg)
         with torch.no_grad():
             W = [width_profile(r, p, grid, pose, cfg) / 1e-3 for p, pose in zip(ps, poses)]  # mm
@@ -182,7 +185,7 @@ def refine(seq: Sequence, frames: List[Frame], r: Renderer, cfg: RefineConfig = 
                 z, err = _fit_pressure(r, ps[j], target, grid, poses[j], cfg, min_z, ink)
                 ps[j]["z"] = z
                 new = frames[run[j]].strokes[sid].copy()
-                new.z = z.tolist()  # only pressure changes; geometry is copied as-is
+                new.z = z.detach().cpu().tolist()  # only pressure changes; geometry is copied as-is
                 out[run[j]].strokes[sid] = new
                 errs.append(err)
         # Frames before the first / after the last anchor have no target and keep

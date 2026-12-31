@@ -171,7 +171,7 @@ with sync_playwright() as p:
         ed.ev("goto(4)")
         ed.shot("12-inbetweens.png")
         ed.key("p")
-        ed.pg.wait_for_function("[...S.previewCache.values()].some(v => v instanceof Image && v.complete)", timeout=60000)
+        ed.pg.wait_for_function("S.ui.preview && S.frida.ready && !S.frida.busy", timeout=60000)
         ed.pg.wait_for_timeout(300)
         ed.shot("13-paint-preview.png")
         ed.key("p")

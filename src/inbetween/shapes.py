@@ -146,7 +146,7 @@ def farthest_point_order(C: np.ndarray, seed: int = 0) -> List[int]:
 def stroke_points(r: Renderer, s: Stroke) -> np.ndarray:
     """A stroke's path (32 points) in paper meters (x, y)."""
     with torch.no_grad():
-        yx = r.path_canvas(stroke_tensors(s)).numpy()
+        yx = r.path_canvas(stroke_tensors(s, r.device)).detach().cpu().numpy()
     return to_m(r, yx[:, ::-1])
 
 
