@@ -750,16 +750,12 @@ class Painter():
                     import matplotlib
                     matplotlib.use('Agg')
                     import matplotlib.pyplot as plt
-                    # Mark commanded stroke tip (execute origin + path[0]), with the
-                    # same H_coord warp execute() applies — so a miss vs ink means calib off.
+                    # Mark the planned stroke start in camera/canvas space.
+                    # execute() warps the origin with H_coord so the ink lands here;
+                    # plotting that warped command on the photo puts the circle off the mark.
                     path0 = random_stroke.get_path()[0].detach().cpu().numpy()
-                    x_cmd, y_cmd = float(x), float(y)
-                    if self.H_coord is not None:
-                        sim = np.array([x_cmd, y_cmd, 1.0], dtype=np.float64)
-                        real = self.H_coord.dot(sim)
-                        x_cmd, y_cmd = real[0] / real[2], real[1] / real[2]
-                    x_tip = x_cmd + float(path0[0])
-                    y_tip = y_cmd + float(path0[1])
+                    x_tip = float(x) + float(path0[0])
+                    y_tip = float(y) + float(path0[1])
                     tip_x_prop = (x_tip - self.opt.CANVAS_POSITION[0]) / canvas_w_m + 0.5
                     tip_y_prop = (y_tip - self.opt.CANVAS_POSITION[1]) / canvas_h_m
                     tip_x_img = tip_x_prop * canvas_with_stroke.shape[1]
